@@ -1247,7 +1247,7 @@ class CrossfadeController(
                 com.music.bitchord.mixed.MixedAnalysis.analysisOf(currentItem.mediaId) ?: currentAnalysis,
                 com.music.bitchord.mixed.MixedAnalysis.analysisOf(nextItem.mediaId) ?: nextAnalysis,
                 duration / 1000.0,
-                nextDuration / 1000.0,
+                if (nextDuration > 0) nextDuration / 1000.0 else com.music.bitchord.mixed.MixedAnalysis.analysisOf(nextItem.mediaId)?.duration ?: 0.0,
             )
         } else loopPlanFor(
             player, currentItem, nextItem, currentAnalysis, nextAnalysis, duration, nextDuration, analysisState,
@@ -1255,7 +1255,7 @@ class CrossfadeController(
             // A mixed playlist's loop skips the planner's own checks, so it makes the output's here: a loop that
             // cannot be played must give way to the blend, not leave the pair with nothing at all.
             if (manualMix != null && planned != null) {
-                val pair = "${currentItem.mediaId}->${nextItem.mediaId}"
+                val pair = "${currentItem.mediaId}->${nextItem.mediaId}#${manualMix.hashCode()}"
                 val why = if (pair == manualLoopSkipped) "it fell back once already" else manualLoopRefusal(player)
                 if (why != null) {
                     com.music.bitchord.mixed.MixedPlayback.noteLoop(why)
@@ -2517,6 +2517,7 @@ class CrossfadeController(
             out.volume = 1f
             outgoing = null
             phase = Phase.IDLE
+            mixedRun = false
             return
         }
         val elapsed = (out.currentPosition - sleepFadeStartPositionMs).coerceAtLeast(0L)
@@ -2535,6 +2536,7 @@ class CrossfadeController(
         SleepTimer.cancel()
         outgoing = null
         phase = Phase.IDLE
+        mixedRun = false
     }
 
     /** Ramps the outgoing track away rather than cutting it, so an interruption has no click in it. */
@@ -2696,7 +2698,7 @@ class CrossfadeController(
         val verdict = "$pair: " + (plan?.let { "loop mix at ${"%.2f".format(Locale.ROOT, it.out.loopStart)}s · ${describeLoop(it)}" } ?: "no loop mix ($refusal)")
         if (verdict == lastLoopVerdict) return
         lastLoopVerdict = verdict
-        Log.d(TAG, "loop $verdict")
+        com.music.bitchord.data.TrackLog.d(TAG, "loop $verdict")
     }
 
     /** "out 4-bar, clear by lyrics · in 2-bar, clear by mask · 111 → 85 BPM over 11 bars". */
@@ -2779,7 +2781,7 @@ class CrossfadeController(
                 loopFallBack("the decks would not build")
                 return@launch
             }
-            Log.d(TAG, "loop decks built in ${SystemClock.elapsedRealtime() - began}ms")
+            com.music.bitchord.data.TrackLog.d(TAG, "loop decks built in ${SystemClock.elapsedRealtime() - began}ms")
             armLoop(session, out, into, nextIndex, outPort, inPort)
         }
     }
@@ -2930,7 +2932,7 @@ class CrossfadeController(
             }
             session.offsetNow(System.nanoTime())?.let {
                 session.recordAligned(it)
-                Log.d(TAG, "loop align: left at ${"%+.2f".format(Locale.ROOT, it * 1000)}ms")
+                com.music.bitchord.data.TrackLog.d(TAG, "loop align: left at ${"%+.2f".format(Locale.ROOT, it * 1000)}ms")
             }
         }
     }
@@ -3005,7 +3007,7 @@ class CrossfadeController(
     private fun loopBail(reason: String, settle: Boolean = true) {
         cancelAutoMixVisual()
         val session = loopSession
-        Log.d(TAG, "loop mix stops ($phase): $reason")
+        com.music.bitchord.data.TrackLog.d(TAG, "loop mix stops ($phase): $reason")
         loopBuildJob?.cancel()
         loopBuildJob = null
         loopAlignJob?.cancel()
@@ -3038,7 +3040,7 @@ class CrossfadeController(
 
     /** The loop mix isn't happening after all: the pair takes the planner's blend instead. */
     private fun loopFallBack(reason: String) {
-        Log.d(TAG, "loop mix falls back to a blend: $reason")
+        com.music.bitchord.data.TrackLog.d(TAG, "loop mix falls back to a blend: $reason")
         manualLoopSkipped = manualLoopPair
         loopPlanned = null
         loopRefusal = reason
@@ -3241,6 +3243,7 @@ class CrossfadeController(
         outgoingAnalysis = TrackAnalysis()
         incomingAnalysis = TrackAnalysis()
         phase = Phase.IDLE
+        mixedRun = false
         if (wasTransitioning) onSettled()
     }
 

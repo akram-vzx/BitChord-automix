@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 object MixedBuilds {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _inProgress = MutableStateFlow<Set<String>>(emptySet())
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     /** Keys of the joins being built, as [key] makes them. */
     val inProgress: StateFlow<Set<String>> = _inProgress.asStateFlow()
@@ -40,7 +41,7 @@ object MixedBuilds {
         val key = key(playlistId, a, b)
         if (key in _inProgress.value) return
         _inProgress.value = _inProgress.value + key
-        scope.launch {
+        jobs[key] = scope.launch {
             try {
                 if (a.localUri == null || b.localUri == null) {
                     _problems.tryEmit("Both songs have to finish downloading first.")
@@ -68,9 +69,15 @@ object MixedBuilds {
                 if (playlist.transitionBetween(a, b).state == MixState.MANUAL) return@launch
                 MixedPlaylists.setTransition(playlistId, a, b, MixTransition(MixState.AUTO, mix))
             } finally {
+                jobs.remove(key)
                 _inProgress.value = _inProgress.value - key
             }
         }
+    }
+
+    /** Stops waiting for a join: the listener changed their mind. */
+    fun cancel(key: String) {
+        jobs[key]?.cancel()
     }
 
     private suspend fun awaitMeasured(a: Song, b: Song): Boolean {

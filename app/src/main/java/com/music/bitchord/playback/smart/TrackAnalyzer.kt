@@ -63,7 +63,15 @@ import java.util.Locale
  * plain fade.
  */
 @UnstableApi
-class TrackAnalyzer(private val context: Context, private val cache: AudioCache) {
+class TrackAnalyzer(
+    private val context: Context,
+    private val cache: AudioCache,
+    /**
+     * How hard this analyzer may work, when something other than the listener's Automix setting decides.
+     * Null — the playback service's — means the setting, as it always was.
+     */
+    private val effort: (() -> AutomixPerformanceMode)? = null,
+) {
 
     // The weights are downloaded rather than shipped; see [AutomixModels]. Until
     // they arrive, these throw, and the trackers answer with no evidence.
@@ -72,11 +80,11 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
             java.io.File(context.filesDir, BeatTracker.RETIRED_MODEL_ASSET).delete()
             AutomixModels.path(AutomixModels.BEAT)
         },
-        inferenceThreads = { com.music.bitchord.mixed.AutomixEffort.effective().inferenceThreads },
+        inferenceThreads = { (effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads },
     )
     private val vocals = VocalTracker(
         modelPath = { AutomixModels.path(AutomixModels.VOCALS) },
-        inferenceThreads = { com.music.bitchord.mixed.AutomixEffort.effective().inferenceThreads },
+        inferenceThreads = { (effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads },
     )
 
     init {
@@ -403,7 +411,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 // Efficient mode yields to decoding and playback rather than
                 // competing for a core. Thread count remains the speed knob.
                 Process.setThreadPriority(
-                    if (com.music.bitchord.mixed.AutomixEffort.effective() == AutomixPerformanceMode.EFFICIENT) {
+                    if ((effort?.invoke() ?: AppSettings.automixPerformanceMode.value) == AutomixPerformanceMode.EFFICIENT) {
                         Process.THREAD_PRIORITY_BACKGROUND
                     } else {
                         Process.THREAD_PRIORITY_DEFAULT

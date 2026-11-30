@@ -1674,7 +1674,7 @@ private fun ActionRow(
  * rim of the circles beside it — Shuffle, on a page with no Add to sit opposite.
  */
 @Composable
-private fun ActionPill(
+internal fun ActionPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
@@ -1782,7 +1782,7 @@ private fun PlayCircle(
  * edge, Apple's look for these, rather than the dark glass.
  */
 @Composable
-private fun CircleIconButton(
+internal fun CircleIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,

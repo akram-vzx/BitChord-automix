@@ -7,7 +7,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 
 /**
- * Watches a row for a quick tap with three fingers, twice running, without
+ * Watches a row for a quick tap with three fingers, three times running, without
  * getting in the way of anything else on it. Once a third finger is down the
  * touch stops being a tap on the row, so it is consumed here.
  */
@@ -16,17 +16,19 @@ internal fun Modifier.cadence(onHit: () -> Unit): Modifier = pointerInput(Unit) 
         var peak = 0
         var downAt = 0L
         var lastHit = 0L
+        var streak = 0
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             val down = event.changes.count { it.pressed }
             val at = event.changes.firstOrNull()?.uptimeMillis ?: continue
             if (down == 0) {
                 if (peak >= 3 && at - downAt < 450L) {
-                    if (lastHit != 0L && at - lastHit < 800L) {
+                    streak = if (lastHit != 0L && at - lastHit < 800L) streak + 1 else 1
+                    lastHit = at
+                    if (streak >= 3) {
+                        streak = 0
                         lastHit = 0L
                         onHit()
-                    } else {
-                        lastHit = at
                     }
                 }
                 peak = 0

@@ -40,6 +40,29 @@ class BeatGrid(private val analysis: TrackAnalysis) {
         return origin + ((seconds - origin) / bar).roundToInt() * bar
     }
 
+    /**
+     * Every beat from [from] to [to], as (time, isBarLine). Bar lines are the analysis's own downbeats; the beats
+     * between them are the grid from the first beat, skipping any that fall on a bar line.
+     */
+    fun lines(from: Double, to: Double): List<Pair<Double, Boolean>> {
+        val result = ArrayList<Pair<Double, Boolean>>()
+        val bars = analysis.downbeats
+        if (bars.isNotEmpty()) {
+            for (t in bars) if (t in from..to) result += t to true
+        }
+        var n = kotlin.math.ceil((from - origin) / beatSec).toLong().coerceAtLeast(0)
+        while (true) {
+            val t = origin + n * beatSec
+            if (t > to) break
+            if (t >= from) {
+                if (bars.isEmpty()) result += t to (n % 4L == 0L)
+                else if (bars.none { abs(it - t) < beatSec * 0.3 }) result += t to false
+            }
+            n++
+        }
+        return result
+    }
+
     /** Within [thresholdSec] of a beat: pull onto it. Further than that: leave it be. This is the "magnet". */
     fun magnet(seconds: Double, thresholdSec: Double): Double {
         val snapped = snap(seconds)

@@ -4265,16 +4265,18 @@ private fun BitChordApp(
                                     // with the app's other frosted overlays further
                                     // down — in the main hierarchy, where the haze
                                     // can see the content it blurs.
-                                    IconButton(
-                                        onClick = { if (isLocalDetail) folderMenuOpen = true else songSortMenuOpen = true },
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Sort,
-                                            contentDescription = stringResource(
-                                                if (isLocalDetail) R.string.sort_music else R.string.sort_songs,
-                                            ),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
+                                    if (!com.music.bitchord.mixed.MixedPlaylists.isMixed(topDetail?.browseId)) {
+                                        IconButton(
+                                            onClick = { if (isLocalDetail) folderMenuOpen = true else songSortMenuOpen = true },
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Sort,
+                                                contentDescription = stringResource(
+                                                    if (isLocalDetail) R.string.sort_music else R.string.sort_songs,
+                                                ),
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     }
                                     if (isReleaseDetail && releaseSongs.isNotEmpty()) {
                                         // The page's own tracks, in the order the page

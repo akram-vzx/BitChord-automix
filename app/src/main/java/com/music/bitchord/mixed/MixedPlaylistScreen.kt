@@ -2,6 +2,7 @@ package com.music.bitchord.mixed
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,7 +80,13 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadState
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.playback.smart.AutomixModels
+import com.music.bitchord.data.model.HEADER_ART_PX
+import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.MixedGoldLabel
+import com.music.bitchord.ui.icons.BitChordIcons
+import com.music.bitchord.ui.screens.ActionPill
+import com.music.bitchord.ui.theme.ArtworkPalette
+import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -181,7 +189,11 @@ fun MixedPlaylistScreen(
         { AutomixModels.download(); MixedAnalysis.enqueue(readySongs) }
     } else null
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // The page takes its colours from the cover, as every other playlist page does.
+    val palette = rememberArtworkPalette(imageUrl = playlist.coverUrl)
+    var removing by remember { mutableStateOf<Int?>(null) }
+
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(palette.wash, palette.background)))) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -189,6 +201,7 @@ fun MixedPlaylistScreen(
         ) {
             item(key = "header") {
                 Header(
+                    palette = palette,
                     playlist = playlist,
                     minutes = minutes,
                     pending = pending,
@@ -219,7 +232,7 @@ fun MixedPlaylistScreen(
                     Text(
                         "No songs yet. Open the ⋮ menu of any song, choose Add to playlist and tick this playlist. Each song is downloaded first, then measured for tempo and key.",
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = palette.onBackgroundVariant,
                         fontSize = 15.sp,
                     )
                 }
@@ -241,11 +254,12 @@ fun MixedPlaylistScreen(
                         .cadence { RowTouch.pulse(context) }
                         .then(
                             if (index == dragFrom) Modifier.shadow(8.dp, RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                                .background(palette.elevated, RoundedCornerShape(12.dp))
                             else Modifier,
                         ),
                 ) {
                     SongRow(
+                        palette = palette,
                         song = song,
                         tempo = MixedAnalysis.tempoOf(song),
                         analysing = song.videoId in working && MixedAnalysis.tempoOf(song) == null,
@@ -261,7 +275,7 @@ fun MixedPlaylistScreen(
                                 }
                             }
                         },
-                        onRemove = { MixedPlaylists.removeSong(playlist.id, currentIndex.value) },
+                        onRemove = { removing = currentIndex.value },
                         handle = Modifier.pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = {
@@ -305,6 +319,7 @@ fun MixedPlaylistScreen(
                         val buildingNow = MixedBuilds.key(playlist.id, song, next) in building
                         val state = if (buildingNow) MixState.MIXING else transition.state
                         JoinPill(
+                            palette = palette,
                             state = state,
                             composite = transition.mix?.composite,
                             ready = song.localUri != null && next.localUri != null,
@@ -322,6 +337,40 @@ fun MixedPlaylistScreen(
                 }
             }
         }
+    }
+
+    // "No mix" between songs not measured yet: say so, and that the measuring is at full power.
+    val waitingFor = songs.zipWithNext().firstOrNull { (a, b) ->
+        MixedBuilds.key(playlist.id, a, b) in building && (MixedAnalysis.tempoOf(a) == null || MixedAnalysis.tempoOf(b) == null)
+    }
+    waitingFor?.let { (a, b) ->
+        val count = listOf(a, b).count { MixedAnalysis.tempoOf(it) == null }
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Analyzing", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Analyzing $count song${if (count == 1) "" else "s"}, please wait", style = MaterialTheme.typography.bodyMedium)
+                        Text("Working in full power", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { MixedBuilds.cancel(MixedBuilds.key(playlist.id, a, b)) }) { Text("Cancel") } },
+        )
+    }
+
+    removing?.let { index ->
+        val song = songs.getOrNull(index)
+        if (song == null) removing = null else AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove from playlist?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("“${song.title}” and the transitions around it are removed from this playlist.", style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = { TextButton(onClick = { MixedPlaylists.removeSong(playlist.id, index); removing = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
     }
 
     editorPair?.let { (a, b) ->
@@ -350,7 +399,7 @@ fun MixedPlaylistScreen(
         var text by remember { mutableStateOf(playlist.title) }
         AlertDialog(
             onDismissRequest = { renaming = false },
-            title = { Text("Rename playlist") },
+            title = { Text("Rename playlist", style = MaterialTheme.typography.titleLarge) },
             text = { OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = { MixedPlaylists.rename(playlist.id, text); renaming = false }) { Text("Save") }
@@ -361,8 +410,8 @@ fun MixedPlaylistScreen(
     if (deleting) {
         AlertDialog(
             onDismissRequest = { deleting = false },
-            title = { Text("Delete “${playlist.title}”?") },
-            text = { Text("The playlist and its transitions are removed. The downloaded songs stay in your downloads.") },
+            title = { Text("Delete “${playlist.title}”?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("The playlist and its transitions are removed. The downloaded songs stay in your downloads.", style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = false
@@ -378,7 +427,7 @@ fun MixedPlaylistScreen(
         val unmeasured = songs.count { MixedAnalysis.tempoOf(it) == null }
         AlertDialog(
             onDismissRequest = { sortPending = null },
-            title = { Text("Sort by transitions") },
+            title = { Text("Sort by transitions", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("The songs are put in the order that gives each one the closest tempo and key to the one before it.")
@@ -402,6 +451,7 @@ fun MixedPlaylistScreen(
 
 @Composable
 private fun Header(
+    palette: ArtworkPalette,
     playlist: MixedPlaylist,
     minutes: Int,
     pending: Int,
@@ -420,11 +470,19 @@ private fun Header(
     onSort: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            com.music.bitchord.ui.screens.CircleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+            )
             Spacer(Modifier.weight(1f))
             Box {
-                IconButton(onClick = onMenu) { Icon(Icons.Rounded.MoreVert, contentDescription = "More") }
+                com.music.bitchord.ui.screens.CircleIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "More",
+                    onClick = onMenu,
+                )
                 DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
                     DropdownMenuItem(text = { Text("Rename") }, onClick = onRename)
                     if (pending > 0) DropdownMenuItem(text = { Text("Retry downloads") }, onClick = onRetry)
@@ -432,19 +490,24 @@ private fun Header(
                 }
             }
         }
+        // The cover as a playlist's own page shows it: the same sleeve, its edge drawn, read at the header's resolution.
         Box(
-            Modifier.size(210.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            Modifier
+                .size(232.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.elevated)
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (playlist.coverUrl != null) {
                 AsyncImage(
-                    model = playlist.coverUrl,
+                    model = playlist.coverUrl.artworkAt(HEADER_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(64.dp), tint = palette.onBackgroundVariant)
             }
             MixedGoldLabel(Modifier.align(Alignment.BottomStart), fontSize = 15.sp)
         }
@@ -453,6 +516,7 @@ private fun Header(
             playlist.title,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            color = palette.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 24.dp),
@@ -460,38 +524,31 @@ private fun Header(
         Text(
             "Mixed playlist · ${playlist.songs.size} tracks${if (minutes > 0) " · $minutes min" else ""}",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = palette.onBackgroundVariant,
         )
         Text(
             status,
             style = MaterialTheme.typography.bodySmall,
-            color = if (onStatusClick != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (onStatusClick != null) MaterialTheme.colorScheme.error else palette.onBackgroundVariant,
             modifier = if (onStatusClick != null) Modifier.clickable(onClick = onStatusClick).padding(8.dp) else Modifier,
         )
         Spacer(Modifier.height(16.dp))
+        // The page's own two pills — Play filled, the other outlined — so a glass setting restyles them with the rest.
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                Modifier.weight(1f).height(52.dp).clip(CircleShape)
-                    .background(if (canPlay) Color.White else Color.White.copy(alpha = 0.3f))
-                    .clickable(enabled = canPlay, onClick = onPlay),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black)
-                Spacer(Modifier.width(6.dp))
-                Text("Play", color = Color.Black, fontWeight = FontWeight.SemiBold)
-            }
-            Row(
-                Modifier.weight(1f).height(52.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (canSort) 1f else 0.4f))
-                    .clickable(enabled = canSort, onClick = onSort),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = GREEN)
-                Spacer(Modifier.width(6.dp))
-                Text("Sort by mix", fontWeight = FontWeight.SemiBold)
-            }
+            ActionPill(
+                icon = BitChordIcons.Play,
+                label = "Play",
+                onClick = { if (canPlay) onPlay() },
+                filled = true,
+                modifier = Modifier.weight(1f),
+            )
+            ActionPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Sort by mix",
+                onClick = { if (canSort) onSort() },
+                filled = false,
+                modifier = Modifier.weight(1f),
+            )
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -499,6 +556,7 @@ private fun Header(
 
 @Composable
 private fun SongRow(
+    palette: ArtworkPalette,
     song: Song,
     tempo: SongTempo?,
     analysing: Boolean,
@@ -515,13 +573,13 @@ private fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onRemove) {
-            Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = "Remove", tint = palette.onBackgroundVariant)
         }
         AsyncImage(
             model = song.thumbnailUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(palette.elevated),
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -530,14 +588,14 @@ private fun SongRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isCurrent) GREEN else MaterialTheme.colorScheme.onSurface,
+                color = if (isCurrent) palette.accent else palette.onBackground,
                 fontSize = 17.sp,
             )
             Text(
                 song.artist,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = palette.onBackgroundVariant,
                 fontSize = 14.sp,
             )
         }
@@ -552,32 +610,35 @@ private fun SongRow(
                 pending -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
-                    Text("Downloading", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Downloading", fontSize = 13.sp, color = palette.onBackgroundVariant)
                 }
                 tempo != null -> {
-                    Text(MixOrdering.bpmLabel(tempo.bpm), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                    Text(MixOrdering.bpmLabel(tempo.bpm), fontSize = 14.sp, color = palette.onBackground)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         tempo.key?.let { CamelotBadge(it); Spacer(Modifier.width(6.dp)) }
-                        Text(formatDuration(song.durationText), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(formatDuration(song.durationText), fontSize = 14.sp, color = palette.onBackgroundVariant)
                     }
                 }
                 else -> {
-                    Text(if (analysing) "Analysing…" else "—", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(formatDuration(song.durationText), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (analysing) "Analysing…" else "—", fontSize = 13.sp, color = palette.onBackgroundVariant)
+                    Text(formatDuration(song.durationText), fontSize = 14.sp, color = palette.onBackgroundVariant)
                 }
             }
         }
         Box(handle.size(48.dp), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.DragHandle, contentDescription = "Reorder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.DragHandle, contentDescription = "Reorder", tint = palette.onBackgroundVariant)
         }
     }
 }
 
-/** The pill between two songs, on the thin line that links their artwork. */
+/**
+ * The pill between two songs, on the thin line that links their artwork, and — as between the songs of the
+ * app's own lists — the rule that runs from the pill to the right edge. Auto says Auto; a chosen preset says
+ * its name, and a hand-made mix says Custom, each with the waveform mark.
+ */
 @Composable
-private fun JoinPill(state: MixState, composite: String?, ready: Boolean, onClick: () -> Unit) {
-    // The line that joins the artwork is the pill's own colour.
-    val line = MaterialTheme.colorScheme.surfaceVariant
+private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String?, ready: Boolean, onClick: () -> Unit) {
+    val pillColor = palette.elevated
     val isAuto = (state == MixState.AUTO || state == MixState.MANUAL) && (composite == null || composite == "auto")
     val label = when {
         !ready -> "Waiting for download"
@@ -588,47 +649,41 @@ private fun JoinPill(state: MixState, composite: String?, ready: Boolean, onClic
         else -> PresetCatalog.composites.firstOrNull { it.id == composite }?.label ?: "Custom"
     }
     val clickable = ready && state != MixState.MIXING
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
             .height(PILL_H)
             .drawBehind {
+                // The link between the artworks is the pill's own colour.
                 val x = 4.dp.toPx() + 48.dp.toPx() + 28.dp.toPx()
-                drawLine(line, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+                drawLine(pillColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
             },
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Spacer(Modifier.width(56.dp))
         Row(
             Modifier
-                .padding(start = 56.dp)
                 .height(40.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(pillColor)
                 .clickable(enabled = clickable, onClick = onClick)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when {
-                state == MixState.MIXING -> Box(
-                    Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.outline),
-                    contentAlignment = Alignment.Center,
-                ) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.Black) }
-                isAuto -> Box(
-                    Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(GREEN),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
-                state == MixState.NONE || !ready -> Box(
-                    Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.outline),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
-                else -> Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
+                state == MixState.MIXING -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onBackground)
+                isAuto || state == MixState.NONE || !ready ->
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = if (isAuto) Color.White else palette.onBackgroundVariant, modifier = Modifier.size(20.dp))
+                else -> Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Text(label, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, fontSize = 16.sp, color = palette.onBackground)
             if (clickable && state != MixState.NONE) {
                 Spacer(Modifier.width(4.dp))
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = palette.onBackgroundVariant)
             }
         }
+        Spacer(Modifier.width(12.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(palette.divider))
     }
 }

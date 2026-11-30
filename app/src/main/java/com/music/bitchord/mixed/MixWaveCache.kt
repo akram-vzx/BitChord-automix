@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.playback.smart.MixWaveform
-import com.music.bitchord.playback.smart.SharedTrackAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -39,7 +38,7 @@ class WaveSlice(val from: Double, val to: Double, val bands: MixWaveform.Bands) 
  * way along its song — should not decode the same minute of audio twice.
  */
 object MixWaveCache {
-    private const val BINS_PER_SECOND = 16
+    private const val BINS_PER_SECOND = 40
     private const val MAX_ENTRIES = 24
 
     private val slices = ConcurrentHashMap<String, WaveSlice>()
@@ -53,15 +52,17 @@ object MixWaveCache {
     suspend fun load(context: Context, song: Song, durationSec: Double, needFrom: Double, needTo: Double): WaveSlice? {
         val uri = song.localUri ?: return null
         if (durationSec <= 0.0) return null
-        val from = (kotlin.math.floor(max(0.0, needFrom - MARGIN) / STEP) * STEP).coerceAtLeast(0.0)
-        val to = min(durationSec, kotlin.math.ceil((needTo + MARGIN) / STEP) * STEP)
+        val from = fromFor(needFrom)
+        val to = min(durationSec, toFor(needTo))
         if (to - from < 1.0) return null
-        val key = "${song.videoId}|${from.toInt()}|${to.toInt()}"
+        // Keyed on the unclipped edges: the song's length is known two ways, a little apart, and the
+        // key must not depend on which of them the editor happened to have this time.
+        val key = keyFor(song, needFrom, needTo)
         slices[key]?.let { touch(key); return it }
         val bins = ((to - from) * BINS_PER_SECOND).toInt().coerceAtLeast(64)
         val slice = withContext(Dispatchers.IO) {
             runCatching {
-                SharedTrackAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, from, to, bins)
+                MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, from, to, bins)
             }.getOrNull()
         }?.let { WaveSlice(from, to, it) } ?: return null
         synchronized(order) {
@@ -71,6 +72,16 @@ object MixWaveCache {
             while (order.size > MAX_ENTRIES) slices.remove(order.removeFirst())
         }
         return slice
+    }
+
+    private fun fromFor(needFrom: Double) = (kotlin.math.floor(max(0.0, needFrom - MARGIN) / STEP) * STEP).coerceAtLeast(0.0)
+    private fun toFor(needTo: Double) = kotlin.math.ceil((needTo + MARGIN) / STEP) * STEP
+    private fun keyFor(song: Song, needFrom: Double, needTo: Double) = "${song.videoId}|${fromFor(needFrom).toInt()}|${toFor(needTo).toInt()}"
+
+    /** What is already decoded for that stretch, if anything — without decoding it. */
+    fun peek(song: Song, needFrom: Double, needTo: Double): WaveSlice? {
+        val key = keyFor(song, needFrom, needTo)
+        return slices[key]?.also { touch(key) }
     }
 
     /** Whether [slice] already holds everything from [needFrom] to [needTo]. */
@@ -85,5 +96,5 @@ object MixWaveCache {
     }
 
     private const val STEP = 20.0
-    private const val MARGIN = 30.0
+    private const val MARGIN = 45.0
 }

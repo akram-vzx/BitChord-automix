@@ -79,12 +79,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.os.SystemClock
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.ui.screens.ActionPill
+import com.music.bitchord.ui.screens.CircleIconButton
 import com.music.bitchord.ui.player.WaveColors
 import com.music.bitchord.ui.player.rememberWaveColors
 import kotlinx.coroutines.delay
@@ -98,8 +101,11 @@ private val GREEN = Color(0xFF1ED760)
 private val WINDOW = Color(0xFF26262B)
 private val GRAPH_HEIGHT = 330.dp
 private val BAR_OPTIONS = listOf(1, 2, 4, 8, 16, 32)
-private val CONTROL_WIDTH = 112.dp
-private val CONTROL_HEIGHT = 36.dp
+private val CONTROL_WIDTH = 71.dp
+private val CONTROL_HEIGHT = 32.dp
+private val BARS_WIDTH = 90.dp
+private val BARS_HEIGHT = 29.dp
+private val NUDGE_WIDTH = 34.dp
 
 private fun lanesOf(tool: MixTool): List<Lane> = Lane.values().filter { it.tool == tool }
 
@@ -158,6 +164,8 @@ fun MixEditorScreen(
     var sheetTool by remember { mutableStateOf<MixTool?>(null) }
     var customTool by remember { mutableStateOf<MixTool?>(null) }
     var editingLane by remember { mutableStateOf<Lane?>(null) }
+    // The nudge buttons move the second song by a beat, or — turned on from the menu, and red — by 20 ms.
+    var fineAdjust by remember { mutableStateOf(false) }
 
     // Nothing stored (should not happen from the page, but a backup edited by hand might do it): build one.
     LaunchedEffect(analysisA != null && analysisB != null) {
@@ -181,6 +189,7 @@ fun MixEditorScreen(
     var waveB by remember { mutableStateOf<WaveSlice?>(null) }
     var triedA by remember { mutableStateOf(false) }
     var triedB by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableIntStateOf(0) }
     val outKey = ((mix?.outStartSec ?: 0.0) / 10).toInt()
     val inKey = ((mix?.inCueSec ?: 0.0) / 10).toInt()
     val barsKey = mix?.bars ?: 0
@@ -191,7 +200,18 @@ fun MixEditorScreen(
         val needFrom = m.outStartSec - lead - 4.0
         val needTo = m.outStartSec + m.lengthSec + lead + 4.0
         if (!MixWaveCache.covers(waveA, needFrom, needTo, durationA)) {
-            MixWaveCache.load(context, from, durationA, needFrom, needTo)?.let { waveA = it }
+            val cached = MixWaveCache.peek(from, needFrom, needTo)
+            if (cached != null) {
+                waveA = cached
+            } else {
+                // Somewhere not decoded yet: the same loading as the first time, until it is.
+                loadingMore++
+                try {
+                    MixWaveCache.load(context, from, durationA, needFrom, needTo)?.let { waveA = it }
+                } finally {
+                    loadingMore--
+                }
+            }
         }
         triedA = true
     }
@@ -202,11 +222,21 @@ fun MixEditorScreen(
         val needFrom = m.inCueSec - lead - 4.0
         val needTo = m.inCueSec + m.lengthSec * m.incomingRate + lead + 4.0
         if (!MixWaveCache.covers(waveB, needFrom, needTo, durationB)) {
-            MixWaveCache.load(context, to, durationB, needFrom, needTo)?.let { waveB = it }
+            val cached = MixWaveCache.peek(to, needFrom, needTo)
+            if (cached != null) {
+                waveB = cached
+            } else {
+                loadingMore++
+                try {
+                    MixWaveCache.load(context, to, durationB, needFrom, needTo)?.let { waveB = it }
+                } finally {
+                    loadingMore--
+                }
+            }
         }
         triedB = true
     }
-    val loading = mix != null && analysisA != null && analysisB != null && !(triedA && triedB)
+    val loading = mix != null && analysisA != null && analysisB != null && (!(triedA && triedB) || loadingMore > 0)
 
     // ---- the audition ------------------------------------------------------------------------------
     // Seconds from the start of the blend; NaN is "at the start of what the waveforms show".
@@ -221,8 +251,12 @@ fun MixEditorScreen(
 
     fun startFrom(requestedT: Double) {
         val m = mix ?: return
-        // The song can only be started before the blend: the engine arms it from there.
-        val t = requestedT.coerceIn(-leadOf(m), -MIN_PRE_BLEND_SECONDS)
+        // The song can only be started before the blend: the engine arms it from there. A loop has to be built
+        // first, so it is started further back — the cursor waits at the left edge until the song gets there.
+        val wanted = if (m.usesLoops) min(requestedT, -LOOP_PREVIEW_LEAD_SECONDS) else requestedT
+        // (A very short blend's view is shorter than the least the engine needs, so the floor is never above it.)
+        val earliest = -max(max(leadOf(m), MIN_PRE_BLEND_SECONDS), if (m.usesLoops) LOOP_PREVIEW_LEAD_SECONDS else 0.0)
+        val t = wanted.coerceIn(earliest, -MIN_PRE_BLEND_SECONDS)
         val positionSec = max(0.0, m.outStartSec + t)
         cursorT = positionSec - m.outStartSec
         resumeT = null
@@ -274,6 +308,7 @@ fun MixEditorScreen(
         var haveRef = false
         val began = SystemClock.elapsedRealtime()
         var lastNow = began
+        var shown = if (cursorT.isNaN()) 0.0 else cursorT
         while (true) {
             val m = mixNow ?: break
             val (id, position, playing) = playhead()
@@ -281,7 +316,7 @@ fun MixEditorScreen(
             if (!settled) {
                 // Until the player reports the new queue, the old one's position is not the cursor's business.
                 val arrived = (id == from.videoId && abs(position - startedAtMs) < 2500L) || id == to.videoId
-                if (arrived || now - began > 3000L) settled = true else { delay(33); continue }
+                if (arrived || now - began > 3000L) settled = true else { delay(16); continue }
             }
             when (id) {
                 from.videoId -> {
@@ -295,10 +330,14 @@ fun MixEditorScreen(
                         cursorT = (now - wallRef) / 1000.0
                     } else {
                         haveRef = false
-                        cursorT = into
+                        shown = glide(shown, into, playing, (now - lastNow) / 1000.0)
+                        cursorT = shown
                     }
                 }
-                to.videoId -> cursorT = (position / 1000.0 - m.inCueSec) / m.incomingRate.coerceAtLeast(0.1)
+                to.videoId -> {
+                    shown = glide(shown, (position / 1000.0 - m.inCueSec) / m.incomingRate.coerceAtLeast(0.1), playing, (now - lastNow) / 1000.0)
+                    cursorT = shown
+                }
                 else -> { transport = Transport.STOPPED; cursorT = Double.NaN; break }
             }
             // The right edge of what the waveforms show: the audition is over.
@@ -310,7 +349,7 @@ fun MixEditorScreen(
                 break
             }
             lastNow = now
-            delay(33)
+            delay(16)
         }
     }
 
@@ -330,20 +369,28 @@ fun MixEditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // ---- top bar --------------------------------------------------------------
+        // ---- top bar: the page's own round button and pill, so a glass setting changes them with the rest -----------
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { if (dirty) discard = true else onClose() },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
+            CircleIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Close",
+                onClick = { if (dirty) discard = true else onClose() },
+            )
             Spacer(Modifier.weight(1f))
             Box {
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant).clickable { moreMenu = true },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.MoreHoriz, contentDescription = "More") }
+                CircleIconButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = "More",
+                    onClick = { moreMenu = true },
+                )
                 DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (fineAdjust) "Adjust by beat" else "Adjust by 20 ms") },
+                        onClick = {
+                            moreMenu = false
+                            fineAdjust = !fineAdjust
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Reset to Auto") },
                         onClick = {
@@ -362,15 +409,17 @@ fun MixEditorScreen(
                 }
             }
             Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier.height(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(enabled = mix != null) {
-                        mix?.let { MixedPlaylists.setTransition(playlistId, from, to, MixTransition(MixState.MANUAL, it)) }
+            ActionPill(
+                icon = Icons.Rounded.Check,
+                label = "Save mix",
+                onClick = {
+                    mix?.let {
+                        MixedPlaylists.setTransition(playlistId, from, to, MixTransition(MixState.MANUAL, it))
                         onClose()
                     }
-                    .padding(horizontal = 22.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text("Save mix", color = GREEN, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
+                },
+                filled = false,
+            )
         }
 
         val current = mix
@@ -398,7 +447,13 @@ fun MixEditorScreen(
             editingLane = editingLane,
             playing = transport == Transport.PLAYING,
             loading = loading,
-            cursorSeconds = (if (cursorT.isNaN()) -leadOf(current) else cursorT).toFloat(),
+            cursorSeconds = { (if (cursorT.isNaN()) -leadOf(current) else cursorT).toFloat() },
+            fineAdjust = fineAdjust,
+            onNudge = { direction ->
+                val step = if (fineAdjust) 0.02 else current.beatSec
+                val moved = current.inCueSec - direction * step * current.incomingRate
+                change(current.copy(inCueSec = moved.coerceIn(0.0, max(0.0, durationB - current.lengthSec * current.incomingRate - 1.0))))
+            },
             onChange = { change(it) },
             onSnap = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
             onPickLane = { lane, x ->
@@ -546,8 +601,8 @@ fun MixEditorScreen(
     if (discard) {
         AlertDialog(
             onDismissRequest = { discard = false },
-            title = { Text("Discard changes?") },
-            text = { Text("The changes to this transition haven't been saved.") },
+            title = { Text("Discard changes?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("The changes to this transition haven't been saved.", style = MaterialTheme.typography.bodyMedium) },
             confirmButton = { TextButton(onClick = { discard = false; onClose() }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { discard = false }) { Text("Keep editing") } },
         )
@@ -573,7 +628,9 @@ private fun MixGraph(
     editingLane: Lane?,
     playing: Boolean,
     loading: Boolean,
-    cursorSeconds: Float,
+    cursorSeconds: () -> Float,
+    fineAdjust: Boolean,
+    onNudge: (Int) -> Unit,
     onChange: (ManualMix) -> Unit,
     onSnap: () -> Unit,
     onPickLane: (Lane, Float) -> Unit,
@@ -738,16 +795,27 @@ private fun MixGraph(
 
         Canvas(Modifier.fillMaxSize().then(scrubbing).then(gestures)) {
             drawGraph(geometry, mix, gridA, gridB, waveA, waveB, colorsA, colorsB, editingLane)
-            drawCursor(geometry, cursorSeconds)
             if (loading) drawRect(Color.Black.copy(alpha = 0.55f))
         }
+        // The cursor is its own layer: it moves every frame, and the waveforms under it do not.
+        Canvas(Modifier.fillMaxSize()) { drawCursor(geometry, cursorSeconds()) }
 
         // The audition button: in the gap between the decks, or — while a line is being edited, so it is
         // not in the way of the line — down where the bars label is. It turns while the waveforms load.
+        val nudge: @Composable (String, Int) -> Unit = { glyph, direction ->
+            Box(
+                Modifier
+                    .size(width = NUDGE_WIDTH, height = CONTROL_HEIGHT)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (fineAdjust) Color(0xFFD64545) else Color(0xFF3A3A40))
+                    .clickable(enabled = !loading) { onNudge(direction) },
+                contentAlignment = Alignment.Center,
+            ) { Text(glyph, color = Color.White, fontSize = 22.sp) }
+        }
         val playButton: @Composable (Modifier) -> Unit = { modifier ->
             Box(
                 modifier
-                    .size(width = CONTROL_WIDTH, height = CONTROL_HEIGHT)
+                    .then(if (editingLane != null) Modifier else Modifier.size(width = CONTROL_WIDTH, height = CONTROL_HEIGHT))
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF3A3A40))
                     .combinedClickable(enabled = !loading, onClick = onTogglePlay, onLongClick = onRestart),
@@ -766,19 +834,34 @@ private fun MixGraph(
         }
         if (editingLane == null) {
             val gapCentreDp = with(density) { geometry.gapCentre.toDp() }
-            playButton(Modifier.align(Alignment.TopCenter).offset(y = gapCentreDp - CONTROL_HEIGHT / 2))
+            Row(
+                Modifier.align(Alignment.TopCenter).offset(y = gapCentreDp - CONTROL_HEIGHT / 2),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                nudge("‹", -1)
+                playButton(Modifier)
+                nudge("›", 1)
+            }
         }
 
         // "8 bars", attached to the bottom of the window — or the play button, in its place, while a line is edited.
         val centreDp = with(density) { ((geometry.left + geometry.right) / 2f).toDp() }
-        Box(Modifier.align(Alignment.BottomStart).padding(start = (centreDp - CONTROL_WIDTH / 2).coerceAtLeast(0.dp))) {
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                // Raised, so a quarter of it overlaps the window it is the length of.
+                .offset(y = (-11).dp)
+                .padding(start = (centreDp - BARS_WIDTH / 2).coerceAtLeast(0.dp)),
+        ) {
             if (editingLane != null) {
-                playButton(Modifier)
+                // Wider than at rest, so it does not touch the waveform's edge down here.
+                playButton(Modifier.size(width = BARS_WIDTH, height = CONTROL_HEIGHT))
             } else {
                 Row(
                     Modifier
-                        .size(width = CONTROL_WIDTH, height = CONTROL_HEIGHT)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(width = BARS_WIDTH, height = BARS_HEIGHT)
+                        .clip(RoundedCornerShape(21.dp))
                         .background(Color(0xFF2E2E33))
                         .clickable { onBarsMenu(true) },
                     horizontalArrangement = Arrangement.Center,
@@ -862,15 +945,20 @@ private fun nearestLane(g: GraphGeometry, mix: ManualMix, pos: Offset, radius: F
 }
 
 /**
- * Where a dragged position lands: on the nearest bar line when the bar magnet is on, else on a beat when
- * Beatmatching is. With both on, a bar line wins when it is within half a beat and the beat grid otherwise.
+ * Where a dragged position lands: on the nearest bar line when the bar magnet is on, else on the nearest beat when
+ * Beatmatching is — always, never merely near. Dragged on, it jumps to the next one as soon as it is nearer to it.
  */
-private fun snapTime(grid: BeatGrid, seconds: Double, beatMagnet: Boolean, barMagnet: Boolean): Double {
-    if (barMagnet) {
-        val bar = grid.snapToBar(seconds)
-        if (abs(bar - seconds) <= grid.beatSec * (if (beatMagnet) 0.5 else 2.0)) return bar
-    }
-    return if (beatMagnet) grid.magnet(seconds, grid.beatSec * 0.33) else seconds
+private fun snapTime(grid: BeatGrid, seconds: Double, beatMagnet: Boolean, barMagnet: Boolean): Double = when {
+    barMagnet -> grid.snapToBar(seconds)
+    beatMagnet -> grid.snap(seconds)
+    else -> seconds
+}
+
+/** One step of the cursor: carried on by the clock while the song plays, and drawn gently toward what the player says. */
+private fun glide(shown: Double, measured: Double, playing: Boolean, dtSeconds: Double): Double {
+    val carried = if (playing) shown + dtSeconds else shown
+    val error = measured - carried
+    return if (abs(error) > 0.5) measured else carried + error * 0.12
 }
 
 private fun DrawScope.drawGraph(
@@ -885,7 +973,7 @@ private fun DrawScope.drawGraph(
     editingLane: Lane?,
 ) {
     if (g.width <= 0f) return
-    val columnStep = 2.dp.toPx()
+    val columnStep = 1.dp.toPx()
     val rate = mix.incomingRate
     val loopLen = mix.loopBeats * mix.beatSec
 
@@ -907,6 +995,7 @@ private fun DrawScope.drawGraph(
         timeAt: (Float) -> Double,
         secondsPerColumn: Double,
         windowStartSec: Double,
+        windowEndSec: Double,
         toWall: (Double) -> Float,
     ) {
         val cy = top + g.deckHeight / 2f
@@ -929,17 +1018,16 @@ private fun DrawScope.drawGraph(
         } else {
             drawLine(colors.mid.copy(alpha = 0.35f), Offset(0f, cy), Offset(g.width, cy), strokeWidth = 1.dp.toPx())
         }
-        // Beat lines inside the window.
+        // The beat and bar lines inside the window, at the beats and bars of the song itself.
         if (grid != null) {
-            var n = (windowStartSec / grid.beatSec).toLong() - 1
-            while (true) {
-                val x = toWall(n * grid.beatSec)
-                if (x > g.right) break
-                if (x >= g.left) {
-                    val bar = n % 4L == 0L
-                    drawLine(Color.White.copy(alpha = if (bar) 0.14f else 0.06f), Offset(x, top), Offset(x, top + g.deckHeight), strokeWidth = 1.dp.toPx())
-                }
-                n++
+            for ((time, bar) in grid.lines(windowStartSec, windowEndSec)) {
+                val x = toWall(time)
+                drawLine(
+                    Color.White.copy(alpha = if (bar) 0.22f else 0.08f),
+                    Offset(x, top),
+                    Offset(x, top + g.deckHeight),
+                    strokeWidth = 1.dp.toPx(),
+                )
             }
         }
     }
@@ -956,6 +1044,7 @@ private fun DrawScope.drawGraph(
         },
         secondsPerColumn = columnStep / g.pxPerSec.toDouble(),
         windowStartSec = mix.outStartSec,
+        windowEndSec = mix.outStartSec + mix.lengthSec,
         toWall = { t -> g.left + ((t - mix.outStartSec) * g.pxPerSec).toFloat() },
     )
     deck(
@@ -966,6 +1055,7 @@ private fun DrawScope.drawGraph(
         timeAt = { x -> mix.inCueSec + ((x - g.left) / g.pxPerSec).toDouble() * rate },
         secondsPerColumn = columnStep / g.pxPerSec.toDouble() * rate,
         windowStartSec = mix.inCueSec,
+        windowEndSec = mix.inCueSec + mix.lengthSec * rate,
         toWall = { t -> g.left + ((t - mix.inCueSec) / rate * g.pxPerSec).toFloat() },
     )
 
@@ -1065,14 +1155,15 @@ private fun ToolRow(tool: MixTool, value: String, onClick: () -> Unit) {
         Box(Modifier.width(4.dp).height(24.dp).background(Color(tool.argb), RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(14.dp))
         Text(tool.label, fontSize = 22.sp)
-        Spacer(Modifier.weight(1f))
+        // The names run to the right edge, so every arrow stands in one column.
         Text(
             value,
             fontSize = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1.4f, fill = false),
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
         )
         Spacer(Modifier.width(6.dp))
         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1173,3 +1264,6 @@ private const val VIEW_LEAD_FRACTION = 0.17 / (0.83 - 0.17)
 
 /** The audition is started at least this long before the blend, so the engine has time to arm it. */
 private const val MIN_PRE_BLEND_SECONDS = 0.75
+
+/** A loop is built before it plays; the audition starts this long before the blend so that it can be. */
+private const val LOOP_PREVIEW_LEAD_SECONDS = 9.0

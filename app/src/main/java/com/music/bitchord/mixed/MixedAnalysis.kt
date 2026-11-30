@@ -9,7 +9,6 @@ import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AutomixPerformanceMode
 import com.music.bitchord.playback.smart.AnalysisStore
 import com.music.bitchord.playback.smart.AutomixModels
-import com.music.bitchord.playback.smart.SharedTrackAnalyzer
 import com.music.bitchord.playback.smart.TrackAnalysis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +38,7 @@ object AutomixEffort {
 
     fun effective(): AutomixPerformanceMode = when {
         boosts.get() > 0 -> AutomixPerformanceMode.PERFORMANCE
-        background -> AutomixPerformanceMode.EFFICIENT
+        background -> AutomixPerformanceMode.BALANCED
         else -> AppSettings.automixPerformanceMode.value
     }
 
@@ -191,7 +190,7 @@ object MixedAnalysis {
         if (!ensureModels()) return false
 
         AutomixEffort.setBackground(true)
-        val analyzer = SharedTrackAnalyzer.get(appContext)
+        val analyzer = MixedAnalyzer.get(appContext)
         val duration = durationSeconds(song)
         analyzer.request(id, Uri.parse(localUri), duration)
 
@@ -221,7 +220,7 @@ object MixedAnalysis {
      * itself and waits, rather than marking every song as unmeasurable.
      */
     private suspend fun ensureModels(): Boolean {
-        SharedTrackAnalyzer.get(appContext) // creating it installs AutomixModels
+        MixedAnalyzer.get(appContext) // creating it installs AutomixModels
         if (AutomixModels.state.value is AutomixModels.State.Ready) return true
         AutomixModels.download()
         delay(1_000)

@@ -157,8 +157,14 @@ object MixedPlayback {
         val fold = doubleArrayOf(1.0, 2.0, 0.5).minByOrNull { abs(ln(inBpm / it / outBpm)) } ?: 1.0
         val inBeats = (totalBeats * fold).roundToInt().coerceAtLeast(1)
         val inEnd = inStart + inBeats * inBeat
-        // A loop or a blend that would run off the end of its song is not played.
-        if (outEnd > outgoingDurationSec - 0.25 || inEnd + LOOP_TAIL_SECONDS > incomingDurationSec) return null
+        // A loop or a blend that would run off the end of its song is not played. The incoming song's length may
+        // not be known yet — its player is not prepared — and that is not a reason to refuse: unknown is not short.
+        val outTooShort = outEnd > outgoingDurationSec - 0.25
+        val inTooShort = incomingDurationSec > 0.0 && inEnd + LOOP_TAIL_SECONDS > incomingDurationSec
+        if (outTooShort || inTooShort) {
+            com.music.bitchord.data.TrackLog.d("BitChordMixed", "loop plan refused: ${if (outTooShort) "the loop would run off the outgoing song" else "the blend would run off the incoming song"}")
+            return null
+        }
 
         return LoopMix.Plan(
             out = LoopMix.Pick(outStart, outEnd, (mix.loopBeats / 4).coerceAtLeast(1), outBeat, outBpm, 0.0, LoopMix.Check.MASK, mix.loopBeats),
