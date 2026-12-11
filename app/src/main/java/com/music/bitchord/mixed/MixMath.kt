@@ -147,12 +147,12 @@ object MixOrdering {
     fun orderGroups(groups: List<Group>): List<Int> {
         val n = groups.size
         if (n <= 1) return groups.indices.toList()
-        val cost = Array(n) { i -> DoubleArray(n) { j -> if (i == j) 0.0 else cost(groups[i].last, groups[j].first) } }
+        val joins = Array(n) { i -> DoubleArray(n) { j -> if (i == j) 0.0 else cost(groups[i].last, groups[j].first) } }
         var best: List<Int>? = null
         var bestCost = Double.MAX_VALUE
         val starts = if (n <= 60) (0 until n).toList() else (0 until 24).map { it * n / 24 }
         for (start in starts) {
-            val path = nearestFrom(start, cost).toMutableList()
+            val path = nearestFrom(start, joins).toMutableList()
             // Move one group at a time to where the chain gets shorter, until nothing helps.
             var improved = true
             var passes = 0
@@ -160,13 +160,13 @@ object MixOrdering {
                 improved = false
                 passes++
                 for (from in 0 until n) {
-                    val before = chainCost(path, cost)
+                    val before = chainCost(path, joins)
                     val item = path.removeAt(from)
                     var bestAt = from
                     var bestTotal = before
                     for (to in 0..path.size) {
                         path.add(to, item)
-                        val total = chainCost(path, cost)
+                        val total = chainCost(path, joins)
                         path.removeAt(to)
                         if (total < bestTotal - 1e-9) { bestTotal = total; bestAt = to }
                     }
@@ -174,7 +174,7 @@ object MixOrdering {
                     if (bestAt != from) improved = true
                 }
             }
-            val total = chainCost(path, cost)
+            val total = chainCost(path, joins)
             if (total < bestCost - 1e-9) { bestCost = total; best = path.toList() }
         }
         return best ?: groups.indices.toList()
