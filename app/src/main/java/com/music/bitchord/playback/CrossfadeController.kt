@@ -3637,8 +3637,11 @@ class CrossfadeController(
             glide(TransitionFilterProcessor.OPEN_HZ.toDouble(), 250.0, 1.0 - open.toDouble()).toFloat()
         fun highPass(open: Float): Float =
             glide(TransitionFilterProcessor.OFF_HZ.toDouble(), 1500.0, 1.0 - open.toDouble()).toFloat()
-        val outHigh = maxOf(bassCutoff(1.0 - mix.bassOut.at(p).toDouble()), highPass(mix.hpOut.at(p)))
-        val inHigh = maxOf(bassCutoff(1.0 - mix.bassIn.at(p).toDouble()), highPass(mix.hpIn.at(p)))
+        // A hand-made bass cut reaches further up than Automix's swap (200 Hz, which is hard to hear on its own).
+        fun bass(kept: Float): Float =
+            glide(TransitionFilterProcessor.OFF_HZ.toDouble(), MANUAL_BASS_CUT_HZ, 1.0 - kept.toDouble()).toFloat()
+        val outHigh = maxOf(bass(mix.bassOut.at(p)), highPass(mix.hpOut.at(p)))
+        val inHigh = maxOf(bass(mix.bassIn.at(p)), highPass(mix.hpIn.at(p)))
         tracks.outgoing(lowPass(mix.lpOut.at(p)), outHigh)
         tracks.incoming(lowPass(mix.lpIn.at(p)), inHigh)
         if (render.echo) {
@@ -4220,6 +4223,7 @@ class CrossfadeController(
          * the body of the vocal alone.
          */
         const val BASS_SWAP_HZ = 200.0
+        const val MANUAL_BASS_CUT_HZ = 450.0
 
         /** How much of the fade the low end takes to change hands. */
         const val BASS_SWAP_WIDTH = 0.10

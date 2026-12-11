@@ -1,7 +1,5 @@
 package com.music.bitchord.mixed
 
-import com.music.bitchord.playback.smart.MAX_INCOMING_RATE
-import com.music.bitchord.playback.smart.MIN_INCOMING_RATE
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
@@ -87,13 +85,18 @@ data class TempoMatch(
 )
 
 object MixTempo {
-    /** Within this much the tempi already agree; stretching for it only costs sound quality. */
-    const val DEAD_ZONE = 0.02
+    /**
+     * A mixed playlist matches any two songs whose tempi are within a fifth of each other (a double or a half
+     * counts as the same tempo), so the stretch is allowed a little further than Automix's own limits.
+     */
+    const val MIN_RATE = 0.8
+    const val MAX_RATE = 1.25
 
     /**
      * Speeds the incoming song up or slows it down to the outgoing song's
-     * tempo — except when the two already agree, or one is double or half the
-     * other, which is the same tempo on a 2:1 or 1:2 grid.
+     * tempo, to the exact figure, whatever it says on screen: 128 and 128 are
+     * never quite the same. A double or half is the same tempo on a 2:1 or 1:2
+     * grid, so it is matched on that grid.
      */
     fun match(outBpm: Double, inBpm: Double, enabled: Boolean = true): TempoMatch {
         if (!(outBpm.isFinite() && inBpm.isFinite()) || outBpm <= 0.0 || inBpm <= 0.0) {
@@ -102,10 +105,9 @@ object MixTempo {
         val octave = bestOctave(outBpm, inBpm)
         val aligned = inBpm * 2.0.pow(-octave)
         val residual = aligned / outBpm
-        if (abs(residual - 1.0) < DEAD_ZONE) return TempoMatch(1.0, true, aligned)
-        if (!enabled) return TempoMatch(1.0, false, aligned)
+        if (!enabled) return TempoMatch(1.0, abs(residual - 1.0) < 1e-6, aligned)
         val rate = 1.0 / residual
-        if (rate < MIN_INCOMING_RATE || rate > MAX_INCOMING_RATE) return TempoMatch(1.0, false, aligned)
+        if (rate < MIN_RATE || rate > MAX_RATE) return TempoMatch(1.0, false, aligned)
         return TempoMatch(rate, true, outBpm)
     }
 
@@ -133,6 +135,55 @@ object MixOrdering {
         val gap = MixTempo.gapPercent(a.bpm, b.bpm)
         val tempo = if (gap.isNaN()) UNKNOWN_BPM_COST else gap * BPM_WEIGHT
         return tempo + Camelot.distance(a.key, b.key) * KEY_WEIGHT
+    }
+
+    /** A run of songs that stays together and in its own order: [first] is what the one before meets, [last] what the one after does. */
+    data class Group(val first: Node, val last: Node)
+
+    /**
+     * The new order of [groups] as indices. A group is never turned round or split, so what is hand-made inside
+     * it is not touched; every group goes where the join from the one before costs least.
+     */
+    fun orderGroups(groups: List<Group>): List<Int> {
+        val n = groups.size
+        if (n <= 1) return groups.indices.toList()
+        val cost = Array(n) { i -> DoubleArray(n) { j -> if (i == j) 0.0 else cost(groups[i].last, groups[j].first) } }
+        var best: List<Int>? = null
+        var bestCost = Double.MAX_VALUE
+        val starts = if (n <= 60) (0 until n).toList() else (0 until 24).map { it * n / 24 }
+        for (start in starts) {
+            val path = nearestFrom(start, cost).toMutableList()
+            // Move one group at a time to where the chain gets shorter, until nothing helps.
+            var improved = true
+            var passes = 0
+            while (improved && passes < 30) {
+                improved = false
+                passes++
+                for (from in 0 until n) {
+                    val before = chainCost(path, cost)
+                    val item = path.removeAt(from)
+                    var bestAt = from
+                    var bestTotal = before
+                    for (to in 0..path.size) {
+                        path.add(to, item)
+                        val total = chainCost(path, cost)
+                        path.removeAt(to)
+                        if (total < bestTotal - 1e-9) { bestTotal = total; bestAt = to }
+                    }
+                    path.add(bestAt, item)
+                    if (bestAt != from) improved = true
+                }
+            }
+            val total = chainCost(path, cost)
+            if (total < bestCost - 1e-9) { bestCost = total; best = path.toList() }
+        }
+        return best ?: groups.indices.toList()
+    }
+
+    private fun chainCost(path: List<Int>, cost: Array<DoubleArray>): Double {
+        var total = 0.0
+        for (i in 0 until path.size - 1) total += cost[path[i]][path[i + 1]]
+        return total
     }
 
     /** The new order as indices into [nodes]. Songs with nothing known sort where they cost least. */

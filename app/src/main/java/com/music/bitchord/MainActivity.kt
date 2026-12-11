@@ -3468,6 +3468,7 @@ private fun BitChordApp(
                                         playFrom(songs, index, QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId))
                                     },
                                     host = remember { com.music.bitchord.mixed.MixedPreviewHost { controller } },
+                                    hazeState = hazeState,
                                 )
                             } else DetailScreen(
                                 page = page,

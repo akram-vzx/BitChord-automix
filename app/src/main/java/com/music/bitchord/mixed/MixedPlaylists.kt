@@ -86,7 +86,10 @@ object MixedPlaylists {
 
     fun rename(id: String, title: String) = update(id) { it.copy(title = title.trim().ifEmpty { it.title }) }
 
-    fun delete(id: String) = mutate { list -> list.filterNot { it.id == id } }
+    fun delete(id: String) {
+        synchronized(stash) { stash.remove(id) }
+        mutate { list -> list.filterNot { it.id == id } }
+    }
 
     /**
      * Adds [songs] to the end of playlist [id]. Songs already downloaded go in
@@ -112,7 +115,17 @@ object MixedPlaylists {
 
     fun removeSong(id: String, index: Int) = update(id) { playlist ->
         if (index !in playlist.songs.indices) playlist
-        else pruned(playlist.copy(songs = playlist.songs.filterIndexed { i, _ -> i != index }))
+        else {
+            val gone = playlist.songs[index].videoId
+            // A song taken out of the playlist takes its joins with it, for good.
+            val memory = stashOf(playlist.id)
+            synchronized(memory) { memory.keys.removeAll { key -> key.split(">").any { it == gone } } }
+            val trimmed = playlist.copy(
+                songs = playlist.songs.filterIndexed { i, _ -> i != index },
+                transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == gone } },
+            )
+            pruned(trimmed)
+        }
     }
 
     /** Moves one song. Any join that no longer connects two neighbours is dropped with it. */
@@ -130,6 +143,7 @@ object MixedPlaylists {
         val next = playlist.transitions.toMutableMap()
         // MIXING is shown but never stored; "no mix" is the absence of an entry.
         if (transition.state == MixState.NONE) next.remove(key) else next[key] = transition
+        forget(id, key)
         playlist.copy(transitions = next)
     }
 
@@ -143,19 +157,38 @@ object MixedPlaylists {
         val songs = playlist.songs
         if (songs.size < 3) return songs
         MixedAnalysis.warm(songs)
-        val nodes = songs.map { song ->
-            val tempo = MixedAnalysis.tempoOf(song)
-            MixOrdering.Node(tempo?.bpm ?: 0.0, tempo?.key)
+        // Songs joined by a hand-made mix stay together, in their order, and move as one.
+        val groups = ArrayList<MutableList<Song>>()
+        for (song in songs) {
+            val previous = groups.lastOrNull()?.last()
+            if (previous != null && playlist.transitionBetween(previous, song).state == MixState.MANUAL) groups.last().add(song)
+            else groups.add(mutableListOf(song))
         }
-        val order = MixOrdering.order(nodes)
-        return order.map { songs[it] }
+        fun node(song: Song): MixOrdering.Node {
+            val tempo = MixedAnalysis.tempoOf(song)
+            return MixOrdering.Node(tempo?.bpm ?: 0.0, tempo?.key)
+        }
+        val order = MixOrdering.orderGroups(groups.map { MixOrdering.Group(node(it.first()), node(it.last())) })
+        return order.flatMap { groups[it] }
     }
 
-    /** Joins that would be lost — hand-made ones whose two songs would stop being neighbours. */
+    /** Joins that would be lost — hand-made ones whose two songs would stop being neighbours. Sorting keeps every one of them. */
     fun manualLostBy(id: String, newOrder: List<Song>): Int {
         val playlist = get(id) ?: return 0
         val keep = adjacentKeys(newOrder)
         return playlist.transitions.count { (key, t) -> t.state == MixState.MANUAL && key !in keep }
+    }
+
+    /**
+     * Hand-made joins whose songs were pulled apart, kept until the app is closed: put the songs back next to each
+     * other and the join comes back with them. Never written to disk.
+     */
+    private val stash = HashMap<String, MutableMap<String, MixTransition>>()
+
+    private fun stashOf(id: String): MutableMap<String, MixTransition> = synchronized(stash) { stash.getOrPut(id) { HashMap() } }
+
+    private fun forget(id: String, key: String) {
+        stashOf(id).remove(key)
     }
 
     fun applyOrder(id: String, newOrder: List<Song>) = update(id) { playlist ->
@@ -168,8 +201,17 @@ object MixedPlaylists {
     /** Drops every stored join whose two songs are no longer neighbours, in that order. */
     internal fun pruned(playlist: MixedPlaylist): MixedPlaylist {
         val keep = adjacentKeys(playlist.songs)
-        val kept = playlist.transitions.filterKeys { it in keep }
-        return if (kept.size == playlist.transitions.size) playlist else playlist.copy(transitions = kept)
+        val memory = stashOf(playlist.id)
+        val kept = LinkedHashMap<String, MixTransition>()
+        synchronized(memory) {
+            playlist.transitions.forEach { (key, join) ->
+                if (key in keep) kept[key] = join
+                else if (join.state == MixState.MANUAL) memory[key] = join
+            }
+            // Songs that are neighbours again get their hand-made join back, unless they have a newer one.
+            keep.forEach { key -> if (key !in kept) memory[key]?.let { kept[key] = it } }
+        }
+        return if (kept == playlist.transitions) playlist else playlist.copy(transitions = kept)
     }
 
     // ---- downloads -------------------------------------------------------------

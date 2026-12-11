@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.chrisbanes.haze.HazeState
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadState
@@ -111,6 +112,7 @@ fun MixedPlaylistScreen(
     onBack: () -> Unit,
     onPlay: (songs: List<Song>, index: Int) -> Unit,
     host: MixedPreviewHost,
+    hazeState: HazeState,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -251,7 +253,6 @@ fun MixedPlaylistScreen(
                     Modifier
                         .zIndex(if (index == dragFrom) 1f else 0f)
                         .graphicsLayer { translationY = shift }
-                        .cadence { RowTouch.pulse(context) }
                         .then(
                             if (index == dragFrom) Modifier.shadow(8.dp, RoundedCornerShape(12.dp))
                                 .background(palette.elevated, RoundedCornerShape(12.dp))
@@ -345,31 +346,26 @@ fun MixedPlaylistScreen(
     }
     waitingFor?.let { (a, b) ->
         val count = listOf(a, b).count { MixedAnalysis.tempoOf(it) == null }
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text("Analyzing", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Analyzing $count song${if (count == 1) "" else "s"}, please wait", style = MaterialTheme.typography.bodyMedium)
-                        Text("Working in full power", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { MixedBuilds.cancel(MixedBuilds.key(playlist.id, a, b)) }) { Text("Cancel") } },
+        MixedProgressAlert(
+            hazeState = hazeState,
+            title = "Analyzing",
+            line = "Analyzing $count song${if (count == 1) "" else "s"}, please wait",
+            detail = "Working in full power",
+            cancelLabel = "Cancel",
+            onCancel = { MixedBuilds.cancel(MixedBuilds.key(playlist.id, a, b)) },
         )
     }
 
     removing?.let { index ->
         val song = songs.getOrNull(index)
-        if (song == null) removing = null else AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove from playlist?", style = MaterialTheme.typography.titleLarge) },
-            text = { Text("“${song.title}” and the transitions around it are removed from this playlist.", style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { TextButton(onClick = { MixedPlaylists.removeSong(playlist.id, index); removing = null }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        if (song == null) removing = null else MixedAlert(
+            hazeState = hazeState,
+            title = "Remove from playlist?",
+            description = "“${song.title}” and the transitions around it are removed from this playlist.",
+            confirmLabel = "Remove",
+            destructive = true,
+            onConfirm = { MixedPlaylists.removeSong(playlist.id, index); removing = null },
+            onDismiss = { removing = null },
         )
     }
 
@@ -383,6 +379,7 @@ fun MixedPlaylistScreen(
             playlistId = playlist.id,
             from = a,
             to = b,
+            hazeState = hazeState,
             onClose = { editing = null },
             startPreview = { positionMs, mix ->
                 MixedPlayback.activate(playlist.id)
@@ -408,43 +405,36 @@ fun MixedPlaylistScreen(
         )
     }
     if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text("Delete “${playlist.title}”?", style = MaterialTheme.typography.titleLarge) },
-            text = { Text("The playlist and its transitions are removed. The downloaded songs stay in your downloads.", style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = false
-                    MixedPlaylists.delete(playlist.id)
-                    onBack()
-                }) { Text("Delete") }
+        MixedAlert(
+            hazeState = hazeState,
+            title = "Delete “${playlist.title}”?",
+            description = "The playlist and its transitions are removed. The downloaded songs stay in your downloads.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                deleting = false
+                MixedPlaylists.delete(playlist.id)
+                onBack()
             },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+            onDismiss = { deleting = false },
         )
     }
     sortPending?.let { order ->
-        val lost = MixedPlaylists.manualLostBy(playlist.id, order)
         val unmeasured = songs.count { MixedAnalysis.tempoOf(it) == null }
-        AlertDialog(
-            onDismissRequest = { sortPending = null },
-            title = { Text("Sort by transitions", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("The songs are put in the order that gives each one the closest tempo and key to the one before it.")
-                    Text(
-                        "All manual transitions will be deleted, except those between songs that stay next to each other." +
-                            if (lost > 0) " $lost of yours would be lost." else "",
-                    )
-                    if (unmeasured > 0) Text("$unmeasured song(s) have not been measured yet and are placed on a best guess.")
-                }
+        MixedAlert(
+            hazeState = hazeState,
+            title = "Sort by transitions",
+            titleModifier = Modifier.easterEggHold { Toast.makeText(context, EASTER_EGG_TEXT, Toast.LENGTH_LONG).show() },
+            description = "The songs are put in the order that gives each one the closest tempo and key to the one before it." +
+                "\n\nSongs joined by a custom transition stay together, in their order, and move as one. Only songs with no mix or an Auto mix change place." +
+                "\n\nYou won't lose any of your custom mixes." +
+                if (unmeasured > 0) "\n\n$unmeasured song(s) have not been measured yet and are placed on a best guess." else "",
+            confirmLabel = "Continue",
+            onConfirm = {
+                MixedPlaylists.applyOrder(playlist.id, order)
+                sortPending = null
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    MixedPlaylists.applyOrder(playlist.id, order)
-                    sortPending = null
-                }) { Text("Continue") }
-            },
-            dismissButton = { TextButton(onClick = { sortPending = null }) { Text("Cancel") } },
+            onDismiss = { sortPending = null },
         )
     }
 }
@@ -687,3 +677,6 @@ private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String
         Box(Modifier.weight(1f).height(1.dp).background(palette.divider))
     }
 }
+
+/** Shown by holding the title of the sort alert. */
+private const val EASTER_EGG_TEXT = "By Ak-ram AH-ED !! Bingo"

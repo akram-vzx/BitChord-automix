@@ -78,7 +78,7 @@ data class Curve(val points: List<CurvePoint>) {
     }
 
     companion object {
-        const val MIN_GAP = 0.02f
+        const val MIN_GAP = 0.003f
 
         fun of(vararg pairs: Pair<Float, Float>): Curve = Curve(pairs.map { CurvePoint(it.first, it.second) })
         fun constant(value: Float): Curve = of(0f to value, 1f to value)
@@ -114,10 +114,8 @@ enum class Lane(val tool: MixTool, val label: String, val outgoing: Boolean) {
     VOLUME_IN(MixTool.VOLUME, "Volume · in", false),
     BASS_OUT(MixTool.EQ, "Bass · out", true),
     BASS_IN(MixTool.EQ, "Bass · in", false),
-    LOW_PASS_OUT(MixTool.FILTER, "Low pass · out", true),
-    LOW_PASS_IN(MixTool.FILTER, "Low pass · in", false),
-    HIGH_PASS_OUT(MixTool.FILTER, "High pass · out", true),
-    HIGH_PASS_IN(MixTool.FILTER, "High pass · in", false),
+    FILTER_OUT(MixTool.FILTER, "Filter · out", true),
+    FILTER_IN(MixTool.FILTER, "Filter · in", false),
     ECHO_OUT(MixTool.EFFECTS, "Echo · out", true),
 }
 
@@ -125,6 +123,8 @@ class ToolPreset(val id: String, val label: String, val apply: (ManualMix) -> Ma
 
 private val OPEN = Curve.constant(1f)
 private val SHUT = Curve.constant(0f)
+/** A filter at rest: the middle of its line. Up from there is a high pass, down a low pass. */
+private val CENTRE = Curve.constant(0.5f)
 private fun c(vararg p: Pair<Float, Float>) = Curve.of(*p)
 private fun eqFall(x: Float) = cos(x * PI.toFloat() / 2f)
 private fun eqRise(x: Float) = sin(x * PI.toFloat() / 2f)
@@ -176,29 +176,28 @@ object PresetCatalog {
         eq("in_clean", "Clean entry", OPEN, c(0f to 0f, 0.5f to 0f, 0.55f to 1f, 1f to 1f)),
     )
 
-    private fun filter(id: String, label: String, lpOut: Curve, lpIn: Curve, hpOut: Curve, hpIn: Curve) =
-        ToolPreset(id, label) {
-            it.copy(lpOut = lpOut, lpIn = lpIn, hpOut = hpOut, hpIn = hpIn, filterId = id)
-        }
+    private fun filter(id: String, label: String, out: Curve, inn: Curve) =
+        ToolPreset(id, label) { it.copy(filterOut = out, filterIn = inn, filterId = id) }
 
-    private val lpOutSweep = c(0f to 1f, 0.2f to 1f, 1f to 0.05f)
-    private val lpInSweep = c(0f to 0.05f, 0.8f to 1f, 1f to 1f)
-    private val hpOutSweep = c(0f to 1f, 0.2f to 1f, 1f to 0.05f)
-    private val hpInSweep = c(0f to 0.05f, 0.8f to 1f, 1f to 1f)
+    // One line per song, drawn from the middle: up is a high pass, down is a low pass.
+    private val lpOutSweep = c(0f to 0.5f, 0.2f to 0.5f, 1f to 0.03f)
+    private val lpInSweep = c(0f to 0.03f, 0.8f to 0.5f, 1f to 0.5f)
+    private val hpOutSweep = c(0f to 0.5f, 0.2f to 0.5f, 1f to 0.97f)
+    private val hpInSweep = c(0f to 0.97f, 0.8f to 0.5f, 1f to 0.5f)
 
     val filter: List<ToolPreset> = listOf(
-        filter("none", "None", OPEN, OPEN, OPEN, OPEN),
-        filter("lp_out", "Low pass filter out", lpOutSweep, OPEN, OPEN, OPEN),
-        filter("lp_in", "Low pass filter in", OPEN, lpInSweep, OPEN, OPEN),
-        filter("lp_in_lp_out", "Low pass filter in low pass filter out", lpOutSweep, lpInSweep, OPEN, OPEN),
-        filter("lp_in_hp_out", "Low pass filter in high pass filter out", OPEN, lpInSweep, hpOutSweep, OPEN),
-        filter("hp_in", "High pass filter in", OPEN, OPEN, OPEN, hpInSweep),
-        filter("hp_out", "High pass filter out", OPEN, OPEN, hpOutSweep, OPEN),
-        filter("hp_in_hp_out", "High pass filter in high pass filter out", OPEN, OPEN, hpOutSweep, hpInSweep),
-        filter("hp_in_lp_out", "High pass filter in low pass filter out", lpOutSweep, OPEN, OPEN, hpInSweep),
-        filter("gentle_lp_out", "Gentle low pass out", c(0f to 1f, 0.5f to 0.8f, 1f to 0.3f), OPEN, OPEN, OPEN),
-        filter("quick_lp_out", "Quick low pass out", c(0f to 1f, 0.7f to 1f, 0.8f to 0.08f, 1f to 0.05f), OPEN, OPEN, OPEN),
-        filter("narrow", "Telephone (narrow band)", c(0f to 1f, 0.5f to 0.35f, 1f to 0.1f), OPEN, c(0f to 1f, 0.5f to 0.5f, 1f to 0.2f), OPEN),
+        filter("none", "None", CENTRE, CENTRE),
+        filter("lp_out", "Low pass filter out", lpOutSweep, CENTRE),
+        filter("lp_in", "Low pass filter in", CENTRE, lpInSweep),
+        filter("lp_in_lp_out", "Low pass filter in low pass filter out", lpOutSweep, lpInSweep),
+        filter("lp_in_hp_out", "Low pass filter in high pass filter out", hpOutSweep, lpInSweep),
+        filter("hp_in", "High pass filter in", CENTRE, hpInSweep),
+        filter("hp_out", "High pass filter out", hpOutSweep, CENTRE),
+        filter("hp_in_hp_out", "High pass filter in high pass filter out", hpOutSweep, hpInSweep),
+        filter("hp_in_lp_out", "High pass filter in low pass filter out", lpOutSweep, hpInSweep),
+        filter("gentle_lp_out", "Gentle low pass out", c(0f to 0.5f, 0.5f to 0.4f, 1f to 0.15f), CENTRE),
+        filter("quick_lp_out", "Quick low pass out", c(0f to 0.5f, 0.7f to 0.5f, 0.8f to 0.04f, 1f to 0.03f), CENTRE),
+        filter("narrow", "Telephone (narrow band)", c(0f to 0.5f, 0.5f to 0.2f, 1f to 0.05f), CENTRE),
     )
 
     private fun fx(id: String, label: String, echo: Curve, beats: Float = 1f) =
@@ -300,17 +299,18 @@ data class ManualMix(
     val inCueSec: Double = 0.0,
     val beatSec: Double = 0.5,
     val tempoMatch: Boolean = true,
-    /** Dragging pulls onto bar lines, whatever Beatmatching is doing. */
-    val barMagnet: Boolean = true,
+    /** Dragging pulls onto bar lines. Only one of the two magnets is on at a time. */
+    val barMagnet: Boolean = false,
+    /** Dragging pulls onto beats. Independent of [tempoMatch], which only stretches the incoming song. */
+    val beatMagnet: Boolean = true,
     val incomingRate: Double = 1.0,
     val volumeOut: Curve = Curve.sampled { cos(it * PI.toFloat() / 2f) },
     val volumeIn: Curve = Curve.sampled { sin(it * PI.toFloat() / 2f) },
     val bassOut: Curve = OPEN,
     val bassIn: Curve = OPEN,
-    val lpOut: Curve = OPEN,
-    val lpIn: Curve = OPEN,
-    val hpOut: Curve = OPEN,
-    val hpIn: Curve = OPEN,
+    /** One line per song: 0.5 is no filter, above it a high pass, below it a low pass. */
+    val filterOut: Curve = CENTRE,
+    val filterIn: Curve = CENTRE,
     val echoOut: Curve = SHUT,
     val echoBeats: Float = 1f,
     val composite: String = "auto",
@@ -321,6 +321,12 @@ data class ManualMix(
     /** 0 for none, else how many beats of the outgoing song, from [outStartSec], repeat through the blend. */
     val loopBeats: Int = 0,
 ) {
+    /** The four filter lanes the renderer reads, worked out from the two lines the editor draws. How open each filter is: 1 = off. */
+    val lpOut: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { lowPassOpen(filterOut.at(it)) } }
+    val lpIn: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { lowPassOpen(filterIn.at(it)) } }
+    val hpOut: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { highPassOpen(filterOut.at(it)) } }
+    val hpIn: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { highPassOpen(filterIn.at(it)) } }
+
     val lengthSec: Double get() = bars * 4 * beatSec
     val usesLoops: Boolean get() = loopBeats > 0
     val hasEcho: Boolean get() = echoOut.points.any { it.y > 0.05f }
@@ -330,10 +336,8 @@ data class ManualMix(
         Lane.VOLUME_IN -> volumeIn
         Lane.BASS_OUT -> bassOut
         Lane.BASS_IN -> bassIn
-        Lane.LOW_PASS_OUT -> lpOut
-        Lane.LOW_PASS_IN -> lpIn
-        Lane.HIGH_PASS_OUT -> hpOut
-        Lane.HIGH_PASS_IN -> hpIn
+        Lane.FILTER_OUT -> filterOut
+        Lane.FILTER_IN -> filterIn
         Lane.ECHO_OUT -> echoOut
     }
 
@@ -344,10 +348,8 @@ data class ManualMix(
             Lane.VOLUME_IN -> copy(volumeIn = curve, volumeId = PresetCatalog.CUSTOM)
             Lane.BASS_OUT -> copy(bassOut = curve, eqId = PresetCatalog.CUSTOM)
             Lane.BASS_IN -> copy(bassIn = curve, eqId = PresetCatalog.CUSTOM)
-            Lane.LOW_PASS_OUT -> copy(lpOut = curve, filterId = PresetCatalog.CUSTOM)
-            Lane.LOW_PASS_IN -> copy(lpIn = curve, filterId = PresetCatalog.CUSTOM)
-            Lane.HIGH_PASS_OUT -> copy(hpOut = curve, filterId = PresetCatalog.CUSTOM)
-            Lane.HIGH_PASS_IN -> copy(hpIn = curve, filterId = PresetCatalog.CUSTOM)
+            Lane.FILTER_OUT -> copy(filterOut = curve, filterId = PresetCatalog.CUSTOM)
+            Lane.FILTER_IN -> copy(filterIn = curve, filterId = PresetCatalog.CUSTOM)
             Lane.ECHO_OUT -> copy(echoOut = curve, effectId = PresetCatalog.CUSTOM)
         }
         return edited.copy(composite = PresetCatalog.CUSTOM)
@@ -360,15 +362,14 @@ data class ManualMix(
         put("beat", beatSec)
         put("tempoMatch", tempoMatch)
         put("barMagnet", barMagnet)
+        put("beatMagnet", beatMagnet)
         put("rate", incomingRate)
         put("volOut", volumeOut.toJson())
         put("volIn", volumeIn.toJson())
         put("bassOut", bassOut.toJson())
         put("bassIn", bassIn.toJson())
-        put("lpOut", lpOut.toJson())
-        put("lpIn", lpIn.toJson())
-        put("hpOut", hpOut.toJson())
-        put("hpIn", hpIn.toJson())
+        put("fOut", filterOut.toJson())
+        put("fIn", filterIn.toJson())
         put("echo", echoOut.toJson())
         put("echoBeats", echoBeats.toDouble())
         put("composite", composite)
@@ -380,6 +381,18 @@ data class ManualMix(
     }
 
     companion object {
+        /** A mix saved before the filter had one line per song: the stronger of its two filters, as one line. */
+        private fun oldFilter(obj: JSONObject, lpKey: String, hpKey: String): Curve? {
+            val lp = Curve.fromJson(obj.optJSONArray(lpKey))
+            val hp = Curve.fromJson(obj.optJSONArray(hpKey))
+            if (lp == null && hp == null) return null
+            return Curve.sampled(16) { x ->
+                val low = 1f - (lp?.at(x) ?: 1f)
+                val high = 1f - (hp?.at(x) ?: 1f)
+                if (high >= low) 0.5f + 0.5f * high else 0.5f - 0.5f * low
+            }
+        }
+
         fun fromJson(obj: JSONObject?): ManualMix? {
             if (obj == null) return null
             val beat = obj.optDouble("beat", 0.5)
@@ -391,16 +404,15 @@ data class ManualMix(
                 inCueSec = obj.optDouble("inCue", 0.0).coerceAtLeast(0.0),
                 beatSec = beat,
                 tempoMatch = obj.optBoolean("tempoMatch", true),
-                barMagnet = obj.optBoolean("barMagnet", true),
+                barMagnet = obj.optBoolean("barMagnet", false),
+                beatMagnet = obj.optBoolean("beatMagnet", true) && !obj.optBoolean("barMagnet", false),
                 incomingRate = obj.optDouble("rate", 1.0).takeIf { it.isFinite() && it > 0.0 } ?: 1.0,
                 volumeOut = Curve.fromJson(obj.optJSONArray("volOut")) ?: d.volumeOut,
                 volumeIn = Curve.fromJson(obj.optJSONArray("volIn")) ?: d.volumeIn,
                 bassOut = Curve.fromJson(obj.optJSONArray("bassOut")) ?: d.bassOut,
                 bassIn = Curve.fromJson(obj.optJSONArray("bassIn")) ?: d.bassIn,
-                lpOut = Curve.fromJson(obj.optJSONArray("lpOut")) ?: d.lpOut,
-                lpIn = Curve.fromJson(obj.optJSONArray("lpIn")) ?: d.lpIn,
-                hpOut = Curve.fromJson(obj.optJSONArray("hpOut")) ?: d.hpOut,
-                hpIn = Curve.fromJson(obj.optJSONArray("hpIn")) ?: d.hpIn,
+                filterOut = Curve.fromJson(obj.optJSONArray("fOut")) ?: oldFilter(obj, "lpOut", "hpOut") ?: d.filterOut,
+                filterIn = Curve.fromJson(obj.optJSONArray("fIn")) ?: oldFilter(obj, "lpIn", "hpIn") ?: d.filterIn,
                 echoOut = Curve.fromJson(obj.optJSONArray("echo")) ?: d.echoOut,
                 echoBeats = obj.optDouble("echoBeats", 1.0).toFloat().coerceIn(0.25f, 4f),
                 composite = obj.optString("composite", PresetCatalog.CUSTOM),
@@ -413,6 +425,12 @@ data class ManualMix(
         }
     }
 }
+
+/** How open a low pass is at a point on the filter line: shut at the bottom, open from the middle up. */
+internal fun lowPassOpen(y: Float): Float = if (y >= 0.5f) 1f else (y * 2f).coerceIn(0f, 1f)
+
+/** How open a high pass is at a point on the filter line: open from the middle down, shut at the top. */
+internal fun highPassOpen(y: Float): Float = if (y <= 0.5f) 1f else ((1f - y) * 2f).coerceIn(0f, 1f)
 
 /** A transition as the playlist stores it. [mix] is null exactly while [state] is NONE or MIXING. */
 data class MixTransition(val state: MixState, val mix: ManualMix? = null) {
