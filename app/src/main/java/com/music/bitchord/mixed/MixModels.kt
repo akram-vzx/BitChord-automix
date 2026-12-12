@@ -105,7 +105,6 @@ enum class MixTool(val label: String, val argb: Long) {
     EQ("EQ", 0xFFFFC21A),
     FILTER("Filter", 0xFFE070F0),
     EFFECTS("Effects", 0xFFEDEDED),
-    PITCH("Pitch", 0xFFFF5C9A),
     LOOPING("Looping", 0xFFFF9F0A),
 }
 
@@ -118,7 +117,6 @@ enum class Lane(val tool: MixTool, val label: String, val outgoing: Boolean) {
     FILTER_OUT(MixTool.FILTER, "Filter · out", true),
     FILTER_IN(MixTool.FILTER, "Filter · in", false),
     ECHO_OUT(MixTool.EFFECTS, "Echo · out", true),
-    PITCH_OUT(MixTool.PITCH, "Pitch - out", true),
 }
 
 class ToolPreset(val id: String, val label: String, val apply: (ManualMix) -> ManualMix)
@@ -215,18 +213,6 @@ object PresetCatalog {
         fx("echo_quarter", "Fast echo", c(0f to 0f, 0.5f to 0f, 0.7f to 0.8f, 1f to 0.5f), 0.5f),
     )
 
-    private fun pitchPreset(id: String, label: String, out: Curve) =
-        ToolPreset(id, label) { it.copy(pitchOut = out, pitchId = id) }
-
-    // Only the song going out has a pitch line, so none of these touches what plays after the blend.
-    val pitch: List<ToolPreset> = listOf(
-        pitchPreset("none", "None", CENTRE),
-        pitchPreset("up", "Pitch up", c(0f to 0.5f, 0.3f to 0.5f, 1f to 0.85f)),
-        pitchPreset("down", "Pitch down", c(0f to 0.5f, 0.3f to 0.5f, 1f to 0.15f)),
-        pitchPreset("up_late", "Pitch up at the end", c(0f to 0.5f, 0.6f to 0.5f, 0.75f to 0.95f, 1f to 0.95f)),
-        pitchPreset("down_late", "Pitch down at the end", c(0f to 0.5f, 0.6f to 0.5f, 0.75f to 0.05f, 1f to 0.05f)),
-    )
-
     /** The last beats of the outgoing song repeat through the whole blend: 1, 2, 4 or 8 of them. */
     val looping: List<ToolPreset> = buildList {
         add(ToolPreset("none", "None") { it.copy(loopBeats = 0) })
@@ -244,15 +230,12 @@ object PresetCatalog {
     private val customFilter = ToolPreset(CUSTOM, "Custom") { it.copy(filterOut = CENTRE, filterIn = CENTRE, filterId = CUSTOM) }
     private val customEffects = ToolPreset(CUSTOM, "Custom") { it.copy(echoOut = SHUT, effectId = CUSTOM) }
 
-    private val customPitch = ToolPreset(CUSTOM, "Custom") { it.copy(pitchOut = CENTRE, pitchId = CUSTOM) }
-
     /** Custom leads every list but Looping's. */
     fun list(tool: MixTool): List<ToolPreset> = when (tool) {
         MixTool.VOLUME -> listOf(customVolume) + volume
         MixTool.EQ -> listOf(customEq) + eq
         MixTool.FILTER -> listOf(customFilter) + filter
         MixTool.EFFECTS -> listOf(customEffects) + effects
-        MixTool.PITCH -> listOf(customPitch) + pitch
         MixTool.LOOPING -> looping
     }
 
@@ -261,7 +244,6 @@ object PresetCatalog {
         MixTool.EQ -> mix.eqId
         MixTool.FILTER -> mix.filterId
         MixTool.EFFECTS -> mix.effectId
-        MixTool.PITCH -> mix.pitchId
         MixTool.LOOPING -> loopingIdOf(mix)
     }
 
@@ -298,7 +280,6 @@ object PresetCatalog {
         next = applyTool(MixTool.EQ, comp.eq, next)
         next = applyTool(MixTool.FILTER, comp.filter, next)
         next = applyTool(MixTool.EFFECTS, comp.effect, next)
-        next = applyTool(MixTool.PITCH, "none", next)
         next = applyTool(MixTool.LOOPING, comp.loop, next)
         return next.copy(composite = id)
     }
@@ -340,8 +321,6 @@ data class ManualMix(
     /** One line per song: 0.5 is no filter, above it a high pass, below it a low pass. */
     val filterOut: Curve = CENTRE,
     val filterIn: Curve = CENTRE,
-    /** The song going out only: 0.5 is its own pitch, above it thinner, below it deeper. It is back to normal when the blend ends. */
-    val pitchOut: Curve = CENTRE,
     val echoOut: Curve = SHUT,
     val echoBeats: Float = 1f,
     val composite: String = "auto",
@@ -349,7 +328,6 @@ data class ManualMix(
     val eqId: String = "none",
     val filterId: String = "none",
     val effectId: String = "none",
-    val pitchId: String = "none",
     /** 0 for none, else how many beats of the outgoing song, from [outStartSec], repeat through the blend. */
     val loopBeats: Int = 0,
 ) {
@@ -358,9 +336,6 @@ data class ManualMix(
     val lpIn: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { lowPassOpen(filterIn.at(it)) } }
     val hpOut: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { highPassOpen(filterOut.at(it)) } }
     val hpIn: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { highPassOpen(filterIn.at(it)) } }
-
-    /** True when the pitch line leaves the middle anywhere. */
-    val pitchActive: Boolean get() = pitchOut.points.any { kotlin.math.abs(it.y - 0.5f) > 0.01f }
 
     val lengthSec: Double get() = bars * 4 * beatSec
     val usesLoops: Boolean get() = loopBeats > 0
@@ -373,7 +348,6 @@ data class ManualMix(
         Lane.BASS_IN -> bassIn
         Lane.FILTER_OUT -> filterOut
         Lane.FILTER_IN -> filterIn
-        Lane.PITCH_OUT -> pitchOut
         Lane.ECHO_OUT -> echoOut
     }
 
@@ -386,7 +360,6 @@ data class ManualMix(
             Lane.BASS_IN -> copy(bassIn = curve, eqId = PresetCatalog.CUSTOM)
             Lane.FILTER_OUT -> copy(filterOut = curve, filterId = PresetCatalog.CUSTOM)
             Lane.FILTER_IN -> copy(filterIn = curve, filterId = PresetCatalog.CUSTOM)
-            Lane.PITCH_OUT -> copy(pitchOut = curve, pitchId = PresetCatalog.CUSTOM)
             Lane.ECHO_OUT -> copy(echoOut = curve, effectId = PresetCatalog.CUSTOM)
         }
         return edited.copy(composite = PresetCatalog.CUSTOM)
@@ -407,8 +380,6 @@ data class ManualMix(
         put("bassIn", bassIn.toJson())
         put("fOut", filterOut.toJson())
         put("fIn", filterIn.toJson())
-        put("pOut", pitchOut.toJson())
-        put("pitchId", pitchId)
         put("echo", echoOut.toJson())
         put("echoBeats", echoBeats.toDouble())
         put("composite", composite)
@@ -452,8 +423,6 @@ data class ManualMix(
                 bassIn = Curve.fromJson(obj.optJSONArray("bassIn")) ?: d.bassIn,
                 filterOut = Curve.fromJson(obj.optJSONArray("fOut")) ?: oldFilter(obj, "lpOut", "hpOut") ?: d.filterOut,
                 filterIn = Curve.fromJson(obj.optJSONArray("fIn")) ?: oldFilter(obj, "lpIn", "hpIn") ?: d.filterIn,
-                pitchOut = Curve.fromJson(obj.optJSONArray("pOut")) ?: d.pitchOut,
-                pitchId = obj.optString("pitchId", "none"),
                 echoOut = Curve.fromJson(obj.optJSONArray("echo")) ?: d.echoOut,
                 echoBeats = obj.optDouble("echoBeats", 1.0).toFloat().coerceIn(0.25f, 4f),
                 composite = obj.optString("composite", PresetCatalog.CUSTOM),

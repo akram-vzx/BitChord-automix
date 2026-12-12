@@ -965,8 +965,9 @@ private fun MixGraph(
         Box(
             Modifier
                 .align(Alignment.BottomStart)
-                // Raised, so a quarter of it overlaps the window it is the length of.
-                .offset(y = (-11).dp)
+                // Raised, so a quarter of it overlaps the window it is the length of; while a line is edited the
+                // play button takes this place, lower, clear of the window and of the line.
+                .offset(y = if (editingLane != null) (-2).dp else (-11).dp)
                 .padding(start = (centreDp - BARS_WIDTH / 2).coerceAtLeast(0.dp)),
         ) {
             if (editingLane != null) {
@@ -1044,7 +1045,7 @@ private class GraphGeometry(val width: Float, val height: Float, val mix: Manual
 private fun isAtRest(lane: Lane, curve: Curve): Boolean = when (lane) {
     Lane.ECHO_OUT -> curve.points.all { it.y <= 0.05f }
     Lane.VOLUME_OUT, Lane.VOLUME_IN -> false
-    Lane.FILTER_OUT, Lane.FILTER_IN, Lane.PITCH_OUT -> curve.points.all { abs(it.y - 0.5f) < 0.03f }
+    Lane.FILTER_OUT, Lane.FILTER_IN -> curve.points.all { abs(it.y - 0.5f) < 0.03f }
     else -> curve.points.all { it.y >= 0.95f }
 }
 
@@ -1189,8 +1190,8 @@ private fun DrawScope.drawGraph(
             if (x >= g.right) break
             drawLine(
                 Color(0xFFFF9F0A),
-                Offset(x, g.topDeckTop),
-                Offset(x, g.topDeckTop + g.deckHeight),
+                Offset(x, g.topDeckTop + g.deckHeight * 0.1f),
+                Offset(x, g.topDeckTop + g.deckHeight * 0.9f),
                 strokeWidth = if (k == 0) 3.dp.toPx() else 1.5.dp.toPx(),
             )
             k++

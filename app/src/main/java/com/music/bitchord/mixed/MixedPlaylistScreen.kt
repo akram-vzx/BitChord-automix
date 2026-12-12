@@ -421,15 +421,16 @@ fun MixedPlaylistScreen(
     }
 
     if (renaming) {
-        var text by remember { mutableStateOf(playlist.title) }
-        AlertDialog(
-            onDismissRequest = { renaming = false },
-            title = { Text("Rename playlist", style = MaterialTheme.typography.titleLarge) },
-            text = { OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = { MixedPlaylists.rename(playlist.id, text); renaming = false }) { Text("Save") }
+        MixedInputAlert(
+            hazeState = hazeState,
+            title = "Rename playlist",
+            initial = playlist.title,
+            confirmLabel = "Save",
+            onConfirm = { name ->
+                if (name.isNotBlank()) MixedPlaylists.rename(playlist.id, name)
+                renaming = false
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+            onDismiss = { renaming = false },
         )
     }
     if (deleting) {
