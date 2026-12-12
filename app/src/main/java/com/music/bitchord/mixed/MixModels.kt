@@ -223,11 +223,18 @@ object PresetCatalog {
 
     fun loopingIdOf(mix: ManualMix): String = if (mix.loopBeats > 0) "beats-${mix.loopBeats}" else "none"
 
+    // "Custom" in a tool's list: every line where it does nothing, ready to be drawn. For the volume that is
+    // both songs at full volume.
+    private val customVolume = ToolPreset(CUSTOM, "Custom") { it.copy(volumeOut = Curve.constant(1f), volumeIn = Curve.constant(1f), volumeId = CUSTOM) }
+    private val customEq = ToolPreset(CUSTOM, "Custom") { it.copy(bassOut = OPEN, bassIn = OPEN, eqId = CUSTOM) }
+    private val customFilter = ToolPreset(CUSTOM, "Custom") { it.copy(filterOut = CENTRE, filterIn = CENTRE, filterId = CUSTOM) }
+    private val customEffects = ToolPreset(CUSTOM, "Custom") { it.copy(echoOut = SHUT, effectId = CUSTOM) }
+
     fun list(tool: MixTool): List<ToolPreset> = when (tool) {
-        MixTool.VOLUME -> volume
-        MixTool.EQ -> eq
-        MixTool.FILTER -> filter
-        MixTool.EFFECTS -> effects
+        MixTool.VOLUME -> volume + customVolume
+        MixTool.EQ -> eq + customEq
+        MixTool.FILTER -> filter + customFilter
+        MixTool.EFFECTS -> effects + customEffects
         MixTool.LOOPING -> looping
     }
 

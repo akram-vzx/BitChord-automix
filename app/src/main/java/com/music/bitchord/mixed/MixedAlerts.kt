@@ -13,6 +13,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +46,23 @@ internal fun MixedAlert(
     cancelLabel: String = "Cancel",
     destructive: Boolean = false,
     titleModifier: Modifier = Modifier,
+) {
+    HostedAlert {
+        MixedAlertCard(hazeState, title, description, confirmLabel, onConfirm, onDismiss, cancelLabel, destructive, titleModifier)
+    }
+}
+
+@Composable
+private fun MixedAlertCard(
+    hazeState: HazeState,
+    title: String,
+    description: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    cancelLabel: String,
+    destructive: Boolean,
+    titleModifier: Modifier,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
         Column(
@@ -72,6 +94,18 @@ internal fun MixedAlert(
 /** A frosted alert that waits for something: a spinner, two lines, and one way out. */
 @Composable
 internal fun MixedProgressAlert(
+    hazeState: HazeState,
+    title: String,
+    line: String,
+    detail: String,
+    cancelLabel: String,
+    onCancel: () -> Unit,
+) {
+    HostedAlert { MixedProgressCard(hazeState, title, line, detail, cancelLabel, onCancel) }
+}
+
+@Composable
+private fun MixedProgressCard(
     hazeState: HazeState,
     title: String,
     line: String,
@@ -138,4 +172,26 @@ internal fun Modifier.easterEggHold(
             onRelease()
         }
     }
+}
+
+/**
+ * Where the mixed playlists' alerts are drawn. The playlist screen sits inside the page that frosted glass is
+ * sampled from, and a card cannot blur the layer it is part of, so the alert is handed to [Render], which
+ * MainActivity calls beside the app's other alerts, outside that page.
+ */
+internal object MixedAlertHost {
+    val entries = mutableStateMapOf<Any, @Composable () -> Unit>()
+
+    @Composable
+    fun Render() {
+        entries.entries.toList().forEach { (token, body) -> key(token) { body() } }
+    }
+}
+
+/** Shows [body] in the host for as long as this is in the composition. */
+@Composable
+private fun HostedAlert(body: @Composable () -> Unit) {
+    val token = remember { Any() }
+    DisposableEffect(token) { onDispose { MixedAlertHost.entries.remove(token) } }
+    SideEffect { MixedAlertHost.entries[token] = body }
 }

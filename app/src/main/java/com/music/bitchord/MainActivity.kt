@@ -6313,6 +6313,8 @@ private fun BitChordApp(
         // Over the page and its frosted bars, under nothing but the alerts.
         DacVolumeHud(hazeState)
 
+        com.music.bitchord.mixed.MixedAlertHost.Render()
+
         blockedAddonSong?.let { song ->
             AddonBlockedAlert(
                 hazeState = hazeState,

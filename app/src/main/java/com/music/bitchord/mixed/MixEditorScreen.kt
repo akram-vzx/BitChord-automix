@@ -796,12 +796,10 @@ private fun MixGraph(
                             val g = GraphGeometry(size.width.toFloat(), size.height.toFloat(), m)
                             val curve = m.curve(lane)
                             if (g.hitNode(lane, curve, pos, 26.dp.toPx()) >= 0) return@detectTapGestures
-                            // A tap near another line moves the editing to that line; near this one, or
-                            // anywhere in its half of the graph, puts a new point where it was tapped.
+                            // Only the line being edited reacts: a tap near it, or anywhere in its half of the
+                            // graph, puts a new point where it was tapped. Other lines are left alone.
                             val near = nearestLane(g, m, pos, 32.dp.toPx())
-                            if (near != null && near != lane) {
-                                onPickLaneNow(near, g.xToCurve(pos.x))
-                            } else if (near == lane || g.inLaneBand(lane, pos)) {
+                            if (near == lane || g.inLaneBand(lane, pos)) {
                                 val (next, _) = curve.inserted(g.xToCurve(pos.x), if (near == lane) null else g.yToValue(lane, pos.y))
                                 onChangeNow(m.withCurve(lane, next))
                             }
@@ -1006,9 +1004,9 @@ private class GraphGeometry(val width: Float, val height: Float, val mix: Manual
     /** Lines never run right up to the box: the top and bottom of their range are a little inside it. */
     val pad = deckHeight * 0.12f
 
-    /** Where on its band a lane's value sits, 0 at the bottom and 1 at the top. The EQ rests in the middle and only goes down. */
-    private fun shown(lane: Lane, value: Float): Float = if (lane.tool == MixTool.EQ) 0.5f + 0.5f * value else value
-    private fun stored(lane: Lane, t: Float): Float = if (lane.tool == MixTool.EQ) ((t - 0.5f) * 2f).coerceIn(0f, 1f) else t
+    /** Where on its band a lane's value sits, 0 at the bottom and 1 at the top. The EQ rests in the middle, the top of its range, and only goes down from there. */
+    private fun shown(lane: Lane, value: Float): Float = if (lane.tool == MixTool.EQ) 0.5f * value else value
+    private fun stored(lane: Lane, t: Float): Float = if (lane.tool == MixTool.EQ) (t * 2f).coerceIn(0f, 1f) else t
     fun laneY(lane: Lane, value: Float): Float = bandTop(lane) + pad + (1f - shown(lane, value)) * (deckHeight - 2 * pad)
     fun curveX(x: Float): Float = left + x * (right - left)
     fun xToCurve(px: Float): Float = ((px - left) / (right - left)).coerceIn(0f, 1f)
@@ -1108,7 +1106,7 @@ private fun DrawScope.drawGraph(
         toWall: (Double) -> Float,
     ) {
         val cy = top + g.deckHeight / 2f
-        val half = g.deckHeight / 2f * 0.86f
+        val half = g.deckHeight / 2f - g.pad
         if (wave != null) {
             var x = 0f
             while (x < g.width) {
