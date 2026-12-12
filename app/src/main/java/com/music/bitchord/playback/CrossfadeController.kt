@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -3216,6 +3217,7 @@ class CrossfadeController(
         filters.open()
         filters.parkEchoes()
         onBlendHeadroom(1f)
+        resetPitch()
         render = Render()
         nudgeUntil = 0L
 
@@ -3647,6 +3649,33 @@ class CrossfadeController(
         if (render.echo) {
             val send = mix.echoOut.at(p)
             if (send > 0.01f) tracks.outgoingEcho(render.echoSecondsF, send, mix.volumeOut.at(p))
+        }
+        if (aimOutgoing) ridePitch(mix, p)
+    }
+
+    private var pitchApplied = 1f
+
+    /**
+     * The pitch line of a mixed playlist's blend, on the song going out. It is only moved when it has
+     * changed enough to hear, so the player is not reconfigured on every tick, and [resetPitch] puts it back
+     * when the blend is over.
+     */
+    private fun ridePitch(mix: ManualMix, progress: Float) {
+        val player = outgoing ?: return
+        if (!mix.pitchActive && pitchApplied == 1f) return
+        val semitones = (mix.pitchOut.at(progress) - 0.5f) * 2f * MANUAL_PITCH_SEMITONES.toFloat()
+        val factor = 2.0.pow(semitones / 12.0).toFloat()
+        if (abs(factor - pitchApplied) < 0.003f) return
+        pitchApplied = factor
+        player.setPlaybackParameters(PlaybackParameters(player.playbackParameters.speed, factor))
+    }
+
+    /** Both players back to their own pitch. Idempotent, and run whenever a blend ends, however it ended. */
+    private fun resetPitch() {
+        pitchApplied = 1f
+        for (player in listOfNotNull(outgoing, incoming)) {
+            val params = player.playbackParameters
+            if (params.pitch != 1f) player.setPlaybackParameters(PlaybackParameters(params.speed, 1f))
         }
     }
 
@@ -4224,6 +4253,8 @@ class CrossfadeController(
          */
         const val BASS_SWAP_HZ = 200.0
         const val MANUAL_BASS_CUT_HZ = 450.0
+        /** How far the end of a mixed playlist's pitch line takes the song going out, up or down. */
+        const val MANUAL_PITCH_SEMITONES = 5.0
 
         /** How much of the fade the low end takes to change hands. */
         const val BASS_SWAP_WIDTH = 0.10

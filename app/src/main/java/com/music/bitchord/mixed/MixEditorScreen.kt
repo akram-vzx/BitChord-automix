@@ -187,6 +187,8 @@ fun MixEditorScreen(
     }
     var easterEggNames by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    // An edit since the last time the blend was played: Play then goes back to the start of the blend and arms it again.
+    var editedSincePlay by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
 
     // Nothing stored (should not happen from the page, but a backup edited by hand might do it): build one.
@@ -200,8 +202,20 @@ fun MixEditorScreen(
         var fixed = next
         if (a != null && b != null) fixed = MixedBuilder.withTempo(fixed, a.bpm, b.bpm)
         if (durationA > 0) fixed = MixedBuilder.clamp(fixed, durationA)
+        // A blend never starts in the first quarter of the song going out, nor ends in the last quarter of the song
+        // coming in, whenever the songs are long enough for that to be possible.
+        if (durationA > 0 && fixed.outStartSec < durationA * 0.25 && durationA * 0.75 > durationA * 0.25 + fixed.lengthSec) {
+            fixed = fixed.copy(outStartSec = durationA * 0.25)
+        }
+        if (durationB > 0) {
+            val intoSong = fixed.lengthSec * fixed.incomingRate
+            if (fixed.inCueSec + intoSong > durationB * 0.75 && durationB * 0.75 - intoSong > 0.0) {
+                fixed = fixed.copy(inCueSec = durationB * 0.75 - intoSong)
+            }
+        }
         mix = fixed
         dirty = true
+        editedSincePlay = true
     }
 
     // ---- the waveforms ---------------------------------------------------------------------------
@@ -282,6 +296,7 @@ fun MixEditorScreen(
         val positionSec = max(0.0, m.outStartSec + t)
         cursorT = positionSec - m.outStartSec
         resumeT = null
+        editedSincePlay = false
         startedAtMs = (positionSec * 1000).toLong()
         settled = false
         transport = Transport.PLAYING
@@ -291,9 +306,9 @@ fun MixEditorScreen(
     fun togglePlay() {
         val m = mix ?: return
         when (transport) {
-            Transport.STOPPED -> startFrom(resumeT ?: -leadOf(m))
+            Transport.STOPPED -> if (editedSincePlay) startFrom(0.0) else startFrom(resumeT ?: -leadOf(m))
             Transport.PLAYING -> { pausePreview(); transport = Transport.PAUSED }
-            Transport.PAUSED -> { resumePreview(); transport = Transport.PLAYING }
+            Transport.PAUSED -> if (editedSincePlay) { pausePreview(); startFrom(0.0) } else { resumePreview(); transport = Transport.PLAYING }
         }
     }
 
@@ -1029,7 +1044,7 @@ private class GraphGeometry(val width: Float, val height: Float, val mix: Manual
 private fun isAtRest(lane: Lane, curve: Curve): Boolean = when (lane) {
     Lane.ECHO_OUT -> curve.points.all { it.y <= 0.05f }
     Lane.VOLUME_OUT, Lane.VOLUME_IN -> false
-    Lane.FILTER_OUT, Lane.FILTER_IN -> curve.points.all { abs(it.y - 0.5f) < 0.03f }
+    Lane.FILTER_OUT, Lane.FILTER_IN, Lane.PITCH_OUT -> curve.points.all { abs(it.y - 0.5f) < 0.03f }
     else -> curve.points.all { it.y >= 0.95f }
 }
 
@@ -1416,7 +1431,7 @@ private fun LaneEditorBar(
 
 
 /** How much of the blend's length the waveform shows to the left of the window: where playback starts. */
-private const val VIEW_LEAD_FRACTION = 0.17 / (0.83 - 0.17)
+internal const val VIEW_LEAD_FRACTION = 0.17 / (0.83 - 0.17)
 
 /** The audition is started at least this long before the blend, so the engine has time to arm it. */
 private const val MIN_PRE_BLEND_SECONDS = 0.75

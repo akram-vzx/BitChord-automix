@@ -4251,7 +4251,7 @@ private fun BitChordApp(
                                 // Shuffle / Play / Add.
                                 if ((isReleaseDetail || isLocalDetail) && detail != null) {
                                     val releaseSongs = (detail.songs as? UiState.Success)?.data.orEmpty()
-                                    if (releaseSongs.isNotEmpty()) {
+                                    if (releaseSongs.isNotEmpty() && !com.music.bitchord.mixed.MixedPlaylists.isMixed(detail.browseId)) {
                                         IconButton(onClick = { detailSearching = !detailSearching }) {
                                             Icon(
                                                 if (detailSearching) Icons.Rounded.Close else BitChordIcons.Search,
@@ -4279,7 +4279,9 @@ private fun BitChordApp(
                                             )
                                         }
                                     }
-                                    if (isReleaseDetail && releaseSongs.isNotEmpty()) {
+                                    if (com.music.bitchord.mixed.MixedPlaylists.isMixed(detail.browseId)) {
+                                        com.music.bitchord.mixed.MixedTopMenu()
+                                    } else if (isReleaseDetail && releaseSongs.isNotEmpty()) {
                                         // The page's own tracks, in the order the page
                                         // shows them, so the sheet has them already and
                                         // Play, Shuffle and Open are the buttons beside

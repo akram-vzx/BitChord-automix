@@ -13,4 +13,21 @@ object MixedUiState {
     internal fun setEditorOpen(open: Boolean) {
         _editorOpen.value = open
     }
+
+    private val _pageActions = MutableStateFlow<MixedPageActions?>(null)
+
+    /** What the host's three-dots menu offers while a mixed playlist's page is open. */
+    val pageActions: StateFlow<MixedPageActions?> = _pageActions
+
+    internal fun setPageActions(actions: MixedPageActions?) {
+        _pageActions.value = actions
+    }
 }
+
+/** The mixed playlist page's own actions, handed to the three-dots menu in the host's top bar. */
+class MixedPageActions(
+    val pending: Int,
+    val onRename: () -> Unit,
+    val onRetry: () -> Unit,
+    val onDelete: () -> Unit,
+)

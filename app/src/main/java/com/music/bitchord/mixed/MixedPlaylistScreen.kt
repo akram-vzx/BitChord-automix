@@ -195,6 +195,33 @@ fun MixedPlaylistScreen(
     val palette = rememberArtworkPalette(imageUrl = playlist.coverUrl)
     var removing by remember { mutableStateOf<Int?>(null) }
 
+    // The page's actions live in the three dots of the host's top bar.
+    androidx.compose.runtime.SideEffect {
+        MixedUiState.setPageActions(
+            MixedPageActions(
+                pending = pending,
+                onRename = { renaming = true },
+                onRetry = { MixedPlaylists.retryPending(playlist.id) },
+                onDelete = { deleting = true },
+            ),
+        )
+    }
+    DisposableEffect(playlist.id) { onDispose { MixedUiState.setPageActions(null) } }
+
+    // Decode the stretches of the songs that the editor will want, ahead of it: one join at a time, out of the way.
+    LaunchedEffect(playlist.id, playlist.transitions.size, songs.size) {
+        kotlinx.coroutines.delay(1_500)
+        var warmed = 0
+        for (i in 0 until songs.size - 1) {
+            if (warmed >= 8) break
+            val first = songs[i]
+            val second = songs[i + 1]
+            val mix = playlist.transitionBetween(first, second).mix ?: continue
+            MixWaveCache.warm(context, first, second, mix)
+            warmed++
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(palette.wash, palette.background)))) {
         LazyColumn(
             state = listState,
@@ -223,6 +250,7 @@ fun MixedPlaylistScreen(
                             onPlay(readySongs, 0)
                         }
                     },
+                    topInset = contentPadding.calculateTopPadding(),
                     canSort = songs.size >= 3,
                     onSort = {
                         scope.launch { sortPending = MixedPlaylists.orderByMixing(playlist.id) }
@@ -456,30 +484,11 @@ private fun Header(
     onRetry: () -> Unit,
     canPlay: Boolean,
     onPlay: () -> Unit,
+    topInset: androidx.compose.ui.unit.Dp,
     canSort: Boolean,
     onSort: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            com.music.bitchord.ui.screens.CircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                onClick = onBack,
-            )
-            Spacer(Modifier.weight(1f))
-            Box {
-                com.music.bitchord.ui.screens.CircleIconButton(
-                    icon = Icons.Rounded.MoreVert,
-                    contentDescription = "More",
-                    onClick = onMenu,
-                )
-                DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
-                    DropdownMenuItem(text = { Text("Rename") }, onClick = onRename)
-                    if (pending > 0) DropdownMenuItem(text = { Text("Retry downloads") }, onClick = onRetry)
-                    DropdownMenuItem(text = { Text("Delete playlist") }, onClick = onDelete)
-                }
-            }
-        }
+    Column(Modifier.fillMaxWidth().padding(top = topInset), horizontalAlignment = Alignment.CenterHorizontally) {
         // The cover as a playlist's own page shows it: the same sleeve, its edge drawn, read at the header's resolution.
         Box(
             Modifier

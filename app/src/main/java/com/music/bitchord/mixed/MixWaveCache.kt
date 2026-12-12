@@ -74,6 +74,16 @@ object MixWaveCache {
         return slice
     }
 
+    /** Decodes, ahead of the editor opening, the stretches of both songs that it will want to show for [mix]. */
+    suspend fun warm(context: Context, from: Song, to: Song, mix: ManualMix) {
+        val durationA = MixedAnalysis.analysisOf(from.videoId)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from)
+        val durationB = MixedAnalysis.analysisOf(to.videoId)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to)
+        val lead = mix.lengthSec * VIEW_LEAD_FRACTION
+        load(context, from, durationA, mix.outStartSec - lead - 4.0, mix.outStartSec + mix.lengthSec + lead + 4.0)
+        val leadIn = lead * mix.incomingRate
+        load(context, to, durationB, mix.inCueSec - leadIn - 4.0, mix.inCueSec + mix.lengthSec * mix.incomingRate + leadIn + 4.0)
+    }
+
     private fun fromFor(needFrom: Double) = (kotlin.math.floor(max(0.0, needFrom - MARGIN) / STEP) * STEP).coerceAtLeast(0.0)
     private fun toFor(needTo: Double) = kotlin.math.ceil((needTo + MARGIN) / STEP) * STEP
     private fun keyFor(song: Song, needFrom: Double, needTo: Double) = "${song.videoId}|${fromFor(needFrom).toInt()}|${toFor(needTo).toInt()}"
@@ -95,6 +105,7 @@ object MixWaveCache {
         order.addLast(key)
     }
 
-    private const val STEP = 20.0
-    private const val MARGIN = 45.0
+    // Narrow slices decode quickly; the margin is still enough for dragging the blend a good way along its song.
+    private const val STEP = 10.0
+    private const val MARGIN = 15.0
 }
