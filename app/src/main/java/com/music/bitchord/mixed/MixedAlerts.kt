@@ -1,5 +1,41 @@
 package com.music.bitchord.mixed
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Adjust
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.components.SCRIM_COLOR
+import com.music.bitchord.ui.components.optimizedHazeEffect
+import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
+import dev.chrisbanes.haze.materials.HazeMaterials
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -10,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -108,8 +145,9 @@ internal fun MixedProgressAlert(
     detail: String,
     cancelLabel: String,
     onCancel: () -> Unit,
+    fraction: Float? = null,
 ) {
-    HostedAlert { MixedProgressCard(hazeState, title, line, detail, cancelLabel, onCancel) }
+    HostedAlert { MixedProgressCard(hazeState, title, line, detail, cancelLabel, onCancel, fraction) }
 }
 
 @Composable
@@ -120,6 +158,7 @@ private fun MixedProgressCard(
     detail: String,
     cancelLabel: String,
     onCancel: () -> Unit,
+    fraction: Float?,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = {}) {
         Column(
@@ -143,6 +182,12 @@ private fun MixedProgressCard(
                     text = line,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
                     color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp).fillMaxWidth(),
                 )
             }
             Text(
@@ -252,5 +297,222 @@ private fun MixedInputCard(
         AlertAction(label = confirmLabel, emphasised = true, onClick = { onConfirm(text.trim()) })
         AlertRule()
         AlertAction(label = "Cancel", emphasised = false, onClick = onDismiss)
+    }
+}
+
+// ---- the card a long press on a song opens -----------------------------------------------------
+
+@Composable
+internal fun MixedSongMenu(
+    hazeState: HazeState,
+    onReanalyze: () -> Unit,
+    onChangeSpeed: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    HostedAlert {
+        AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
+            MenuLine(Icons.Rounded.Adjust, "Re-analyze", onReanalyze)
+            AlertRule()
+            MenuLine(Icons.Rounded.Speed, "Change song speed", onChangeSpeed)
+        }
+    }
+}
+
+@Composable
+private fun MenuLine(icon: ImageVector, text: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 17.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f), modifier = Modifier.size(24.dp))
+        Text(text, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+// ---- Change song speed -------------------------------------------------------------------------
+
+internal data class SpeedNeighbour(val song: Song, val bpm: Double?)
+
+private val SPEED_GREEN = Color(0xFF1ED760)
+private const val SPEED_LOWEST = 0.7
+private const val SPEED_HIGHEST = 1.3
+
+/**
+ * A frosted sheet from the bottom of the screen: the song's tempo on a ruler to drag, quick steps of 10%, and
+ * the songs on either side of it with the tempo they have, so the change can be judged against them.
+ */
+@Composable
+internal fun MixedSpeedSheet(
+    hazeState: HazeState,
+    baseBpm: Double,
+    initialRate: Double,
+    previous: SpeedNeighbour?,
+    next: SpeedNeighbour?,
+    onSave: (Double) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    HostedAlert { SpeedSheetCard(hazeState, baseBpm, initialRate, previous, next, onSave, onDismiss) }
+}
+
+@OptIn(ExperimentalHazeMaterialsApi::class)
+@Composable
+private fun SpeedSheetCard(
+    hazeState: HazeState,
+    baseBpm: Double,
+    initialRate: Double,
+    previous: SpeedNeighbour?,
+    next: SpeedNeighbour?,
+    onSave: (Double) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    var bpm by remember { mutableStateOf(baseBpm * initialRate) }
+    val low = baseBpm * SPEED_LOWEST
+    val high = baseBpm * SPEED_HIGHEST
+    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val percent = (bpm / baseBpm - 1.0) * 100.0
+
+    Box(
+        Modifier.fillMaxSize().background(SCRIM_COLOR).clickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+            onClick = onDismiss,
+        ),
+    ) {
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .clip(shape)
+                .then(
+                    if (reduceDynamicBlur) Modifier.background(MaterialTheme.colorScheme.surface)
+                    else Modifier.optimizedHazeEffect(state = hazeState, style = HazeMaterials.regular(MaterialTheme.colorScheme.surface)),
+                )
+                .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = {})
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Cancel", fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.clickable(onClick = onDismiss).padding(vertical = 8.dp, horizontal = 4.dp),
+                )
+                Text(
+                    "Song speed", fontSize = 19.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "Save", fontSize = 17.sp, color = SPEED_GREEN, fontWeight = FontWeight.W600,
+                    modifier = Modifier.clickable { onSave(bpm / baseBpm) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                )
+            }
+            Text(
+                "${speedLabel(bpm)} bpm", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = SPEED_GREEN,
+                modifier = Modifier.padding(top = 18.dp),
+            )
+            Text(
+                "(${if (percent >= 0) "+" else ""}${"%.1f".format(Locale.ROOT, percent)}%)", fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SpeedRuler(bpm = bpm, low = low, high = high, onChange = { bpm = it })
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(-30, -20, -10, 0, 10, 20, 30).forEach { step ->
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { bpm = baseBpm * (1.0 + step / 100.0) }
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            (if (step > 0) "+" else "") + "$step%", fontSize = 13.sp, maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                previous?.let { NeighbourLine("Previous song", it) }
+                next?.let { NeighbourLine("Next song", it) }
+            }
+        }
+    }
+}
+
+private fun speedLabel(bpm: Double): String =
+    if (kotlin.math.abs(bpm - bpm.roundToInt()) < 0.05) bpm.roundToInt().toString() else "%.1f".format(Locale.ROOT, bpm)
+
+@Composable
+private fun NeighbourLine(label: String, neighbour: SpeedNeighbour) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        AsyncImage(
+            model = neighbour.song.thumbnailUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(neighbour.song.title, fontSize = 17.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
+            Text(neighbour.song.artist, fontSize = 14.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        neighbour.bpm?.let {
+            Box(
+                Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 9.dp),
+            ) { Text("${speedLabel(it)} bpm", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface) }
+        }
+    }
+}
+
+/** A ruler that slides under a fixed green marker as the finger drags it. */
+@Composable
+private fun SpeedRuler(bpm: Double, low: Double, high: Double, onChange: (Double) -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val latest by rememberUpdatedState(onChange)
+    val current by rememberUpdatedState(bpm)
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(78.dp)
+            .padding(top = 6.dp)
+            .pointerInput(low, high) {
+                val perBpm = 18.dp.toPx()
+                detectHorizontalDragGestures { change, amount ->
+                    change.consume()
+                    latest((current - amount / perBpm).coerceIn(low, high))
+                }
+            },
+    ) {
+        val perBpm = 18.dp.toPx()
+        val centre = size.width / 2f
+        val top = 22.dp.toPx()
+        val first = floor(bpm - centre / perBpm).toInt() - 1
+        val last = ceil(bpm + centre / perBpm).toInt() + 1
+        for (k in first..last) {
+            val x = centre + ((k - bpm) * perBpm).toFloat()
+            val major = k % 5 == 0
+            val length = if (major) 26.dp.toPx() else 16.dp.toPx()
+            drawLine(
+                color = Color.White.copy(alpha = if (major) 0.75f else 0.35f),
+                start = Offset(x, top), end = Offset(x, top + length), strokeWidth = 1.5.dp.toPx(),
+            )
+            if (major && k > 0) {
+                val layout = measurer.measure(k.toString(), TextStyle(fontSize = 12.sp, color = labelColor))
+                drawText(layout, topLeft = Offset(x - layout.size.width / 2f, top + length + 4.dp.toPx()))
+            }
+        }
+        val marker = Path().apply {
+            moveTo(centre - 8.dp.toPx(), 4.dp.toPx())
+            lineTo(centre + 8.dp.toPx(), 4.dp.toPx())
+            lineTo(centre, 17.dp.toPx())
+            close()
+        }
+        drawPath(marker, SPEED_GREEN)
+        drawLine(SPEED_GREEN, Offset(centre, top), Offset(centre, top + 26.dp.toPx()), strokeWidth = 2.dp.toPx())
     }
 }

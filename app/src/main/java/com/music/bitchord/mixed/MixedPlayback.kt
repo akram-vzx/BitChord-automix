@@ -45,6 +45,7 @@ object MixedPlayback {
     fun activate(playlistId: String?) {
         if (active == playlistId) return
         active = playlistId
+        MixedSpeeds.load(playlistId?.let { MixedPlaylists.get(it) })
         releaseBoost?.invoke()
         // Playing a mixed playlist runs the analyser at full effort, so the next
         // songs are measured in time; it is given back when playback moves on.
@@ -87,10 +88,12 @@ object MixedPlayback {
         outgoing: TrackAnalysis,
         incoming: TrackAnalysis,
         outgoingDurationSec: Double,
+        outgoingRate: Double = 1.0,
     ): TransitionPlan {
         val start = mix.outStartSec.coerceIn(0.0, max(0.0, outgoingDurationSec - 1.0))
         val length = min(mix.lengthSec, max(0.5, outgoingDurationSec - start))
-        val tempo = MixTempo.match(outgoing.bpm, incoming.bpm, enabled = mix.tempoMatch)
+        val tempo = MixTempo.match(outgoing.bpm * outgoingRate, incoming.bpm, enabled = mix.tempoMatch)
+        // [ManualMix.incomingRate] is relative to the outgoing song, which is itself played at [outgoingRate].
         val rate = if (mix.tempoMatch) mix.incomingRate.coerceIn(0.5, 2.0) else 1.0
         val cue = max(0.0, mix.inCueSec)
         val echoSeconds = if (mix.hasEcho) min(mix.echoBeats * mix.beatSec, MAX_ECHO_SECONDS) else 0.0
@@ -106,7 +109,7 @@ object MixedPlayback {
             transitionStyle = TransitionStyle.DJ_BLEND,
             incomingCueTime = cue,
             incomingHandoffTime = cue + length * rate,
-            incomingPlaybackRate = rate,
+            incomingPlaybackRate = (rate * outgoingRate).coerceIn(0.5, 2.0),
             outgoingPlaybackRate = 1.0,
             handoffStartSeconds = 0.0,
             handoffDuration = length,
@@ -114,9 +117,9 @@ object MixedPlayback {
             transitionBeats = mix.bars * 4,
             bassSwap = false,
             filterSweep = 0.0,
-            outgoingBpm = outgoing.bpm,
+            outgoingBpm = outgoing.bpm * outgoingRate,
             incomingBpm = if (mix.tempoMatch && tempo.matched) tempo.alignedIncomingBpm else incoming.bpm,
-            beatSeconds = mix.beatSec,
+            beatSeconds = mix.beatSec / outgoingRate,
             phaseLock = mix.tempoMatch && tempo.matched,
             echoSeconds = if (echoFits) echoSeconds else 0.0,
         )

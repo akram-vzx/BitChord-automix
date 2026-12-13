@@ -656,6 +656,16 @@ class CrossfadeController(
      */
     fun isTransitioning(): Boolean = phase != Phase.IDLE
 
+    /** What a mixed playlist's "Change song speed" asks of the song in [player]: 1 for everything else. */
+    private fun rateOf(player: ExoPlayer?): Float =
+        com.music.bitchord.mixed.MixedSpeeds.rateOf(player?.currentMediaItem?.mediaId)
+
+    init {
+        com.music.bitchord.mixed.MixedSpeeds.onChanged = {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { applyPlaybackSpeed(AppSettings.playbackSpeed.value) }
+        }
+    }
+
     /** Applies the listener's speed without exposing AudioTrack's parameter-change click. */
     fun applyPlaybackSpeed(speed: Float) {
         if (isTransitioning()) return
@@ -663,7 +673,7 @@ class CrossfadeController(
         // gain-notch wrapper restarted for every slider emission and sounded
         // like repeated stalls while dragging.
         for (player in listOf(active(), standby()).distinct()) {
-            player.setPlaybackSpeed(speed)
+            player.setPlaybackSpeed(speed * rateOf(player))
         }
     }
 
@@ -1209,6 +1219,7 @@ class CrossfadeController(
                 com.music.bitchord.mixed.MixedAnalysis.analysisOf(currentItem.mediaId) ?: currentAnalysis,
                 com.music.bitchord.mixed.MixedAnalysis.analysisOf(nextItem.mediaId) ?: nextAnalysis,
                 duration / 1000.0,
+                com.music.bitchord.mixed.MixedSpeeds.rateOf(currentItem.mediaId).toDouble(),
             )
         } else planTransition(
             analysis = currentAnalysis,
@@ -2816,7 +2827,7 @@ class CrossfadeController(
         into.skipSilenceEnabled = false
         into.repeatMode = out.repeatMode
         into.shuffleModeEnabled = false
-        into.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+        into.setPlaybackSpeed(AppSettings.playbackSpeed.value * rateOf(into))
         // Silent through its own sink until the handover, so the player's
         // volume stays where the listener's ear expects it.
         into.volume = 1f
@@ -3284,7 +3295,7 @@ class CrossfadeController(
         // the session: a hold left on it would pause every track at its end.
         player.pauseAtEndOfMediaItems = false
         player.volume = 1f
-        player.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+        player.setPlaybackSpeed(AppSettings.playbackSpeed.value * rateOf(player))
     }
 
     // ---- Numbers ------------------------------------------------------------
@@ -3962,18 +3973,23 @@ class CrossfadeController(
      * Plain speed changes, like [rampOutgoing]'s, not [setPlaybackSpeedClickless]:
      * its gain notch on every beat was the audible part, heard as a pump.
      */
+    private var easeBase = 1.0
+
     private fun beginEase(player: ExoPlayer, rate: Double, analysis: TrackAnalysis) {
-        val stretch = rate - 1.0
+        // Back to the song's own speed: 1, unless a mixed playlist asked for it to be played faster or slower.
+        val base = rateOf(player).toDouble()
+        val stretch = rate - base
         if (abs(stretch) < EASE_DONE) {
-            player.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+            player.setPlaybackSpeed((AppSettings.playbackSpeed.value * base).toFloat())
             return
         }
+        easeBase = base
         val beat = when {
             analysis.beatInterval > 0.0 -> analysis.beatInterval
             analysis.bpm > 0.0 -> 60.0 / analysis.bpm
             else -> 0.0
         }
-        val steps = rampStepsFor(rate)
+        val steps = rampStepsFor(1.0 + stretch)
         easeStep = stretch / steps
         easeRate = rate
         easeStepMs = if (beat > 0.0) (beat * 1000).roundToLong() else EASE_FALLBACK_STEP_MS
@@ -4004,7 +4020,7 @@ class CrossfadeController(
         }
         if (position < easeNextAtMs) return
         easeRate -= easeStep
-        if (abs(easeRate - 1.0) < EASE_DONE) {
+        if (abs(easeRate - easeBase) < EASE_DONE) {
             // The last step, the same size as the others.
             endEase(clickless = false)
             return
@@ -4038,13 +4054,15 @@ class CrossfadeController(
     private fun endEase(clickless: Boolean = true) {
         val player = easing ?: return
         easing = null
+        val target = (AppSettings.playbackSpeed.value * easeBase).toFloat()
+        easeBase = 1.0
         if (clickless) {
-            setPlaybackSpeedClickless(player, AppSettings.playbackSpeed.value)
+            setPlaybackSpeedClickless(player, target)
         } else {
             softSpeedJob?.cancel()
             softSpeedJob = null
             player.volume = 1f
-            player.setPlaybackSpeed(AppSettings.playbackSpeed.value)
+            player.setPlaybackSpeed(target)
         }
     }
 

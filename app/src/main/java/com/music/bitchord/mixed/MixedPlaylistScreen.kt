@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -131,6 +132,10 @@ fun MixedPlaylistScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var menuSong by remember { mutableStateOf<Song?>(null) }
+    var speedSong by remember { mutableStateOf<Song?>(null) }
+    var reanalysingId by remember { mutableStateOf<String?>(null) }
+    var reanalysisSeen by remember { mutableStateOf(false) }
     var sortPending by remember { mutableStateOf<List<Song>?>(null) }
 
     val songs = playlist.songs
@@ -177,19 +182,15 @@ fun MixedPlaylistScreen(
     val readySongs = songs.filter { it.localUri != null }
     val minutes = readySongs.sumOf { MixedAnalysis.listedSeconds(it) }.div(60.0).roundToInt()
     val pending = songs.count { it.localUri == null }
-    val models by AutomixModels.state.collectAsStateWithLifecycle()
-    val modelNow = models
     val unmeasured = readySongs.count { MixedAnalysis.tempoOf(it) == null }
+    // Songs essentia could not make anything of and that nothing is working on now.
+    val stuck = readySongs.count { MixedAnalysis.tempoOf(it) == null && it.videoId !in working }
     val status = when {
-        modelNow is AutomixModels.State.Downloading ->
-            "Downloading the Automix model… ${(modelNow.fraction * 100).toInt()}%"
-        modelNow is AutomixModels.State.Failed && unmeasured > 0 -> "Couldn't download the Automix model. Tap to retry."
         pending > 0 -> "Downloading $pending song${if (pending == 1) "" else "s"}…"
+        stuck > 0 -> "$stuck song${if (stuck == 1) "" else "s"} not measured. Hold one to re-analyze it."
         else -> "On this device"
     }
-    val retryModel: (() -> Unit)? = if (modelNow is AutomixModels.State.Failed && unmeasured > 0) {
-        { AutomixModels.download(); MixedAnalysis.enqueue(readySongs) }
-    } else null
+    val retryModel: (() -> Unit)? = null
 
     // The page takes its colours from the cover, as every other playlist page does.
     val palette = rememberArtworkPalette(imageUrl = playlist.coverUrl)
@@ -290,7 +291,8 @@ fun MixedPlaylistScreen(
                     SongRow(
                         palette = palette,
                         song = song,
-                        tempo = MixedAnalysis.tempoOf(song),
+                        // The tempo the song is played at: its own, times the speed it was given in this playlist.
+                        tempo = MixedAnalysis.tempoOf(song)?.let { it.copy(bpm = it.bpm * playlist.rateOf(song)) },
                         analysing = song.videoId in working && MixedAnalysis.tempoOf(song) == null,
                         download = downloads[song.videoId],
                         isCurrent = song.videoId == currentVideoId,
@@ -304,6 +306,7 @@ fun MixedPlaylistScreen(
                                 }
                             }
                         },
+                        onLongClick = { menuSong = song },
                         onRemove = { removing = currentIndex.value },
                         handle = Modifier.pointerInput(Unit) {
                             detectDragGestures(
@@ -420,6 +423,74 @@ fun MixedPlaylistScreen(
         )
     }
 
+    val essentiaProgress by EssentiaAnalyzer.progress.collectAsStateWithLifecycle()
+    // The waiting alert of a re-analysis closes by itself once the song is no longer being measured.
+    LaunchedEffect(reanalysingId, working) {
+        val id = reanalysingId ?: return@LaunchedEffect
+        if (id in working) reanalysisSeen = true
+        else if (reanalysisSeen) {
+            reanalysingId = null
+            reanalysisSeen = false
+        }
+    }
+    menuSong?.let { song ->
+        MixedSongMenu(
+            hazeState = hazeState,
+            onReanalyze = {
+                menuSong = null
+                reanalysisSeen = false
+                MixedAnalysis.reanalyze(song)
+                reanalysingId = song.videoId
+            },
+            onChangeSpeed = {
+                menuSong = null
+                speedSong = song
+            },
+            onDismiss = { menuSong = null },
+        )
+    }
+    speedSong?.let { song ->
+        val at = songs.indexOfFirst { it.videoId == song.videoId }
+        val baseBpm = MixedAnalysis.analysisOf(song.videoId)?.bpm
+        if (at < 0 || baseBpm == null) {
+            speedSong = null
+        } else {
+            fun neighbour(other: Song?): SpeedNeighbour? =
+                other?.let { SpeedNeighbour(it, MixedAnalysis.tempoOf(it)?.bpm?.times(playlist.rateOf(it))) }
+            MixedSpeedSheet(
+                hazeState = hazeState,
+                baseBpm = baseBpm,
+                initialRate = playlist.rateOf(song),
+                previous = neighbour(songs.getOrNull(at - 1)),
+                next = neighbour(songs.getOrNull(at + 1)),
+                onSave = { rate ->
+                    MixedPlaylists.setSpeed(playlist.id, song.videoId, rate)
+                    speedSong = null
+                },
+                onDismiss = { speedSong = null },
+            )
+        }
+    }
+    reanalysingId?.let { id ->
+        val song = songs.firstOrNull { it.videoId == id }
+        if (song == null) {
+            reanalysingId = null
+        } else {
+            val shown = essentiaProgress[id]
+            MixedProgressAlert(
+                hazeState = hazeState,
+                title = "Analyzing",
+                line = "“${song.title}”" + (shown?.let { " ${(it * 100).roundToInt()}%" } ?: ""),
+                detail = "Measured again with essentia",
+                cancelLabel = "Cancel",
+                onCancel = {
+                    MixedAnalysis.cancel(id)
+                    reanalysingId = null
+                },
+                fraction = shown,
+            )
+        }
+    }
     if (renaming) {
         MixedInputAlert(
             hazeState = hazeState,
@@ -554,6 +625,7 @@ private fun Header(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SongRow(
     palette: ArtworkPalette,
@@ -564,12 +636,13 @@ private fun SongRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onRemove: () -> Unit,
     handle: Modifier,
 ) {
     val pending = song.localUri == null
     Row(
-        Modifier.fillMaxWidth().height(SONG_H).clickable(onClick = onClick).padding(start = 4.dp, end = 4.dp),
+        Modifier.fillMaxWidth().height(SONG_H).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onRemove) {

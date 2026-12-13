@@ -34,7 +34,11 @@ data class MixedPlaylist(
     val songs: List<Song> = emptyList(),
     val transitions: Map<String, MixTransition> = emptyMap(),
     val createdAt: Long = System.currentTimeMillis(),
+    /** Songs whose speed was changed in this playlist: 1.1 plays it 10% faster. Absent means its own speed. */
+    val speeds: Map<String, Double> = emptyMap(),
 ) {
+    fun rateOf(song: Song): Double = speeds[song.videoId] ?: 1.0
+
     val browseId: String get() = MixedPlaylists.PREFIX + id
     val ready: List<Song> get() = songs.filter { it.localUri != null }
     val coverUrl: String? get() = songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
@@ -166,7 +170,7 @@ object MixedPlaylists {
         }
         fun node(song: Song): MixOrdering.Node {
             val tempo = MixedAnalysis.tempoOf(song)
-            return MixOrdering.Node(tempo?.bpm ?: 0.0, tempo?.key)
+            return MixOrdering.Node((tempo?.bpm ?: 0.0) * playlist.rateOf(song), tempo?.key)
         }
         val order = MixOrdering.orderGroups(groups.map { MixOrdering.Group(node(it.first()), node(it.last())) })
         return order.flatMap { groups[it] }
@@ -261,6 +265,48 @@ object MixedPlaylists {
 
     // ---- storage ---------------------------------------------------------------
 
+    /**
+     * Plays [videoId] at [rate] times its own speed in this playlist, and re-tunes the joins on either side of it
+     * so the songs next to it are matched to the tempo it now has.
+     */
+    fun setSpeed(id: String, videoId: String, rate: Double) {
+        update(id) { playlist ->
+            val speeds = HashMap(playlist.speeds)
+            if (kotlin.math.abs(rate - 1.0) < 1e-4) speeds.remove(videoId) else speeds[videoId] = rate.coerceIn(0.5, 2.0)
+            retuned(playlist.copy(speeds = speeds))
+        }
+        if (MixedPlayback.activeId() == id) {
+            MixedSpeeds.load(get(id))
+            MixedSpeeds.onChanged?.invoke()
+        }
+    }
+
+    /** After a song was measured again: the joins around it are re-tuned, and the ones the app made are rebuilt. */
+    fun afterReanalysis(videoId: String) {
+        _playlists.value.filter { playlist -> playlist.songs.any { it.videoId == videoId } }.forEach { playlist ->
+            update(playlist.id) { retuned(it) }
+            val current = get(playlist.id) ?: return@forEach
+            current.songs.zipWithNext().forEach { (a, b) ->
+                if (a.videoId != videoId && b.videoId != videoId) return@forEach
+                if (current.transitionBetween(a, b).state == MixState.AUTO) MixedBuilds.start(playlist.id, a, b)
+            }
+        }
+    }
+
+    /** Every join's tempo rate worked out again from the songs' tempi and the speeds they are given here. */
+    private fun retuned(playlist: MixedPlaylist): MixedPlaylist {
+        val joins = LinkedHashMap(playlist.transitions)
+        playlist.songs.zipWithNext().forEach { (a, b) ->
+            val key = pairKey(a, b)
+            val join = joins[key] ?: return@forEach
+            val mix = join.mix ?: return@forEach
+            val first = MixedAnalysis.analysisOf(a.videoId) ?: return@forEach
+            val second = MixedAnalysis.analysisOf(b.videoId) ?: return@forEach
+            joins[key] = join.copy(mix = MixedBuilder.withTempo(mix, first.bpm, second.bpm, playlist.rateOf(a)))
+        }
+        return playlist.copy(transitions = joins)
+    }
+
     private fun update(id: String, block: (MixedPlaylist) -> MixedPlaylist) =
         mutate { lists -> lists.map { if (it.id == id) block(it) else it } }
 
@@ -311,6 +357,10 @@ object MixedPlaylists {
                             put("id", playlist.id)
                             put("title", playlist.title)
                             put("created", playlist.createdAt)
+                            put(
+                                "speeds",
+                                JSONObject().also { s -> playlist.speeds.forEach { (videoId, rate) -> if (kotlin.math.abs(rate - 1.0) > 1e-4) s.put(videoId, rate) } },
+                            )
                             put("songs", JSONArray().also { s -> playlist.songs.forEach { s.put(songJson(it)) } })
                             put(
                                 "transitions",
@@ -352,7 +402,9 @@ object MixedPlaylists {
                         if (state == MixState.AUTO || state == MixState.MANUAL) transitions[key] = MixTransition(state, mix)
                     }
                 }
-                pruned(MixedPlaylist(id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L)))
+                val speeds = HashMap<String, Double>()
+                obj.optJSONObject("speeds")?.let { s -> s.keys().forEach { key -> speeds[key] = s.optDouble(key, 1.0) } }
+                pruned(MixedPlaylist(id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L), speeds))
             }
         }.getOrDefault(emptyList())
     }

@@ -74,7 +74,7 @@ class BeatGrid(private val analysis: TrackAnalysis) {
 object MixedBuilder {
 
     /** Null when either song has not been measured yet. */
-    suspend fun build(a: Song, b: Song): ManualMix? = withContext(Dispatchers.Default) {
+    suspend fun build(a: Song, b: Song, outRate: Double = 1.0): ManualMix? = withContext(Dispatchers.Default) {
         val first = MixedAnalysis.analysisOf(a.videoId) ?: return@withContext null
         val second = MixedAnalysis.analysisOf(b.videoId) ?: return@withContext null
         val durationA = first.duration.takeIf { it > 1.0 } ?: MixedAnalysis.durationSeconds(a)
@@ -93,14 +93,16 @@ object MixedBuilder {
                 advanced = true,
             )
         }.getOrNull()
-        fromPlan(plan, first, second, durationA)
+        fromPlan(plan, first, second, durationA, outRate)
     }
 
     /** The plan if it is a usable blend, otherwise a plain short fade over the end of the song. */
-    fun fromPlan(plan: TransitionPlan?, a: TrackAnalysis, b: TrackAnalysis, durationA: Double): ManualMix {
+    fun fromPlan(plan: TransitionPlan?, a: TrackAnalysis, b: TrackAnalysis, durationA: Double, outRate: Double = 1.0): ManualMix {
         val grid = BeatGrid(a)
         val beat = plan?.beatSeconds?.takeIf { it in 0.2..2.0 } ?: grid.beatSec
-        val tempo = MixTempo.match(a.bpm, b.bpm)
+        // The incoming rate is kept relative to the outgoing song: the song going out plays at [outRate] and the
+        // incoming one at that times this, so the rest of the editor keeps counting in each song's own seconds.
+        val tempo = MixTempo.match(a.bpm * outRate, b.bpm).let { it.copy(rate = it.rate / outRate) }
         val usable = plan != null && !plan.blocked && plan.transitionEnd > plan.transitionStart + 0.5 &&
             plan.transitionStyle != TransitionStyle.GAPLESS
 
@@ -142,9 +144,9 @@ object MixedBuilder {
     }
 
     /** Re-derives the tempo rate once the beatmatching switch or the songs' tempi change. */
-    fun withTempo(mix: ManualMix, outBpm: Double, inBpm: Double): ManualMix {
-        val match = MixTempo.match(outBpm, inBpm, enabled = mix.tempoMatch)
-        return mix.copy(incomingRate = match.rate)
+    fun withTempo(mix: ManualMix, outBpm: Double, inBpm: Double, outRate: Double = 1.0): ManualMix {
+        val match = MixTempo.match(outBpm * outRate, inBpm, enabled = mix.tempoMatch)
+        return mix.copy(incomingRate = match.rate / outRate)
     }
 
     /** Keeps a blend inside the outgoing song: it cannot start before 0 or run past the end. */

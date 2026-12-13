@@ -160,6 +160,8 @@ fun MixEditorScreen(
     val analysisB = MixedAnalysis.analysisOf(to.videoId)
     val durationA = remember(from.videoId, analysisA) { analysisA?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from) }
     val durationB = remember(to.videoId, analysisB) { analysisB?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to) }
+    // The speed the song going out is given in this playlist: the incoming song is matched to the tempo it has then.
+    val outRate = MixedPlaylists.get(playlistId)?.rateOf(from) ?: 1.0
     val gridA = remember(analysisA) { analysisA?.let { BeatGrid(it) } }
     val gridB = remember(analysisB) { analysisB?.let { BeatGrid(it) } }
     val colorsA = rememberWaveColors(from.thumbnailUrl)
@@ -193,14 +195,14 @@ fun MixEditorScreen(
 
     // Nothing stored (should not happen from the page, but a backup edited by hand might do it): build one.
     LaunchedEffect(analysisA != null && analysisB != null) {
-        if (mix == null && analysisA != null && analysisB != null) mix = MixedBuilder.build(from, to)
+        if (mix == null && analysisA != null && analysisB != null) mix = MixedBuilder.build(from, to, outRate)
     }
 
     fun change(next: ManualMix) {
         val a = analysisA
         val b = analysisB
         var fixed = next
-        if (a != null && b != null) fixed = MixedBuilder.withTempo(fixed, a.bpm, b.bpm)
+        if (a != null && b != null) fixed = MixedBuilder.withTempo(fixed, a.bpm, b.bpm, outRate)
         if (durationA > 0) fixed = MixedBuilder.clamp(fixed, durationA)
         // A blend never starts in the first quarter of the song going out, nor ends in the last quarter of the song
         // coming in, whenever the songs are long enough for that to be possible.
@@ -560,7 +562,7 @@ fun MixEditorScreen(
                     item {
                         PresetChip("Auto", selected = current.composite == "auto", sparkle = true) {
                             scope.launch {
-                                MixedBuilder.build(from, to)?.let { auto ->
+                                MixedBuilder.build(from, to, outRate)?.let { auto ->
                                     // The blend's place stays where the listener put it; only the style goes back to Auto's.
                                     change(auto.copy(outStartSec = current.outStartSec, inCueSec = current.inCueSec, bars = current.bars))
                                     mix = mix?.copy(composite = "auto")
@@ -597,7 +599,7 @@ fun MixEditorScreen(
                 }
                 BeatmatchRow(
                     mix = current,
-                    outBpm = analysisA.bpm,
+                    outBpm = analysisA.bpm * outRate,
                     inBpm = analysisB.bpm,
                     onBeatmatch = { change(current.copy(tempoMatch = it)) },
                     // The two magnets exclude each other, and either one needs the tempo matched.
@@ -695,7 +697,7 @@ fun MixEditorScreen(
             destructive = true,
             onConfirm = {
                 confirmReset = false
-                scope.launch { MixedBuilder.build(from, to)?.let { change(it) } }
+                scope.launch { MixedBuilder.build(from, to, outRate)?.let { change(it) } }
             },
             onDismiss = { confirmReset = false },
         )

@@ -74,6 +74,9 @@ object MixedAnalysis {
     private val memory = ConcurrentHashMap<String, TrackAnalysis>()
     private val gaveUp = ConcurrentHashMap.newKeySet<String>()
 
+    /** Songs to be measured again even though they have measurements: the listener asked for it. */
+    private val forced = ConcurrentHashMap.newKeySet<String>()
+
     private val lock = Any()
     private val queue = LinkedHashMap<String, Song>()
     private var worker: Job? = null
@@ -106,7 +109,7 @@ object MixedAnalysis {
         var changed = false
         songs.forEach { song ->
             if (memory.containsKey(song.videoId)) return@forEach
-            val stored = runCatching { store.load(song.videoId) }.getOrNull()
+            val stored = EssentiaStore.load(appContext, song.videoId) ?: runCatching { store.load(song.videoId) }.getOrNull()
             if (stored != null && stored.isUsable) {
                 memory[song.videoId] = stored
                 changed = true
@@ -138,7 +141,7 @@ object MixedAnalysis {
 
     private fun add(songs: List<Song>, atFront: Boolean) {
         if (!this::appContext.isInitialized) return
-        val wanted = songs.filter { it.localUri != null && memory[it.videoId]?.isUsable != true }
+        val wanted = songs.filter { it.localUri != null && (it.videoId in forced || memory[it.videoId]?.isUsable != true) }
         if (wanted.isEmpty()) return
         synchronized(lock) {
             if (atFront) {
@@ -179,38 +182,43 @@ object MixedAnalysis {
         }
     }
 
-    /** False when the work should stop: the model Automix measures with could not be fetched. */
+    /** Measures [song] with essentia. Always true: nothing about one song stops the rest from being measured. */
     private suspend fun measure(song: Song): Boolean {
         val id = song.videoId
-        if (id in gaveUp) return true
-        if (memory[id]?.isUsable == true) return true
-        warm(listOf(song))
-        if (memory[id]?.isUsable == true) return true
-        val localUri = song.localUri ?: return true
-        if (!ensureModels()) return false
+        val again = forced.remove(id)
+        if (!again) {
+            if (id in gaveUp) return true
+            if (memory[id]?.isUsable == true) return true
+            warm(listOf(song))
+            if (memory[id]?.isUsable == true) return true
+        }
+        if (song.localUri == null) return true
 
         AutomixEffort.setBackground(true)
-        val analyzer = MixedAnalyzer.get(appContext)
-        val duration = durationSeconds(song)
-        analyzer.request(id, Uri.parse(localUri), duration)
-
-        val began = SystemClock.elapsedRealtime()
-        var seenRunning = false
-        while (SystemClock.elapsedRealtime() - began < MAX_WAIT_MS) {
-            delay(POLL_MS)
-            val running = analyzer.isAnalysing(id)
-            if (running) seenRunning = true
-            if (!running && analyzer.isAnalysed(id)) break
-            if (!running && !seenRunning && SystemClock.elapsedRealtime() - began > START_GRACE_MS) break
-        }
-        val result = analyzer.analysisFor(id)
-        if (result.isUsable) {
+        val result = EssentiaAnalyzer.analyze(appContext, song, durationSeconds(song))
+        if (result != null && result.isUsable) {
+            EssentiaStore.save(appContext, result)
             memory[id] = result
+            gaveUp.remove(id)
             _revision.value = _revision.value + 1
-        } else {
+            if (again) MixedPlaylists.afterReanalysis(id)
+        } else if (memory[id]?.isUsable != true) {
             gaveUp.add(id)
         }
         return true
+    }
+
+    /** Measures [song] again with essentia, whoever measured it before. What it had stays until the new measurement lands. */
+    fun reanalyze(song: Song) {
+        forced.add(song.videoId)
+        gaveUp.remove(song.videoId)
+        add(listOf(song), atFront = true)
+    }
+
+    /** Gives up on [videoId]: the listener changed their mind. */
+    fun cancel(videoId: String) {
+        forced.remove(videoId)
+        EssentiaAnalyzer.cancel(videoId)
     }
 
     /**

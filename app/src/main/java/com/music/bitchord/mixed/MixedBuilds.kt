@@ -58,7 +58,7 @@ object MixedBuilds {
                     _problems.tryEmit("Couldn't measure “${if (MixedAnalysis.analysisOf(a.videoId) == null) a.title else b.title}”.")
                     return@launch
                 }
-                val mix = MixedBuilder.build(a, b)
+                val mix = MixedBuilder.build(a, b, MixedPlaylists.get(playlistId)?.rateOf(a) ?: 1.0)
                 if (mix == null) {
                     _problems.tryEmit("Couldn't build a mix for these two songs.")
                     return@launch
