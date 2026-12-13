@@ -36,6 +36,21 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import com.music.bitchord.ui.components.IosMenuPopover
+import com.music.bitchord.ui.components.IosMenuRow
+import com.music.bitchord.ui.components.IosMenuSeparator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -146,8 +161,9 @@ internal fun MixedProgressAlert(
     cancelLabel: String,
     onCancel: () -> Unit,
     fraction: Float? = null,
+    onHide: () -> Unit = {},
 ) {
-    HostedAlert { MixedProgressCard(hazeState, title, line, detail, cancelLabel, onCancel, fraction) }
+    HostedAlert { MixedProgressCard(hazeState, title, line, detail, cancelLabel, onCancel, fraction, onHide) }
 }
 
 @Composable
@@ -159,8 +175,9 @@ private fun MixedProgressCard(
     cancelLabel: String,
     onCancel: () -> Unit,
     fraction: Float?,
+    onHide: () -> Unit,
 ) {
-    AlertScaffold(hazeState = hazeState, onDismiss = {}) {
+    AlertScaffold(hazeState = hazeState, onDismiss = onHide) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 19.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -300,33 +317,44 @@ private fun MixedInputCard(
     }
 }
 
-// ---- the card a long press on a song opens -----------------------------------------------------
+// ---- the menu a long press on a song opens -----------------------------------------------------
 
+/**
+ * The app's own popover, the one every song's menu uses, grown from where the finger is. "Change song speed"
+ * is in it only while [MixedSpeeds.ENABLED] is on.
+ */
 @Composable
 internal fun MixedSongMenu(
     hazeState: HazeState,
+    anchor: Rect,
     onReanalyze: () -> Unit,
     onChangeSpeed: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     HostedAlert {
-        AlertScaffold(hazeState = hazeState, onDismiss = onDismiss) {
-            MenuLine(Icons.Rounded.Adjust, "Re-analyze", onReanalyze)
-            AlertRule()
-            MenuLine(Icons.Rounded.Speed, "Change song speed", onChangeSpeed)
+        var open by remember { mutableStateOf(true) }
+        val scope = rememberCoroutineScope()
+        // The popover plays its way out when [open] goes false; the entry is let go once that has had time.
+        fun close(then: () -> Unit) {
+            if (!open) return
+            open = false
+            scope.launch {
+                delay(240)
+                then()
+            }
         }
-    }
-}
-
-@Composable
-private fun MenuLine(icon: ImageVector, text: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 17.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f), modifier = Modifier.size(24.dp))
-        Text(text, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+        IosMenuPopover(
+            item = if (open) true else null,
+            anchor = anchor,
+            onDismiss = { close(onDismiss) },
+            hazeState = hazeState,
+        ) {
+            IosMenuRow(label = "Re-analyze", icon = Icons.Rounded.Adjust, onClick = { close(onReanalyze) })
+            if (MixedSpeeds.ENABLED) {
+                IosMenuSeparator()
+                IosMenuRow(label = "Change song speed", icon = Icons.Rounded.Speed, onClick = { close(onChangeSpeed) })
+            }
+        }
     }
 }
 
@@ -436,8 +464,12 @@ private fun SpeedSheetCard(
                 }
             }
             Column(Modifier.fillMaxWidth().padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                previous?.let { NeighbourLine("Previous song", it) }
-                next?.let { NeighbourLine("Next song", it) }
+                previous?.let { neighbour ->
+                    NeighbourLine("Previous song", neighbour) { neighbour.bpm?.let { bpm = it.coerceIn(low, high) } }
+                }
+                next?.let { neighbour ->
+                    NeighbourLine("Next song", neighbour) { neighbour.bpm?.let { bpm = it.coerceIn(low, high) } }
+                }
             }
         }
     }
@@ -447,7 +479,7 @@ private fun speedLabel(bpm: Double): String =
     if (kotlin.math.abs(bpm - bpm.roundToInt()) < 0.05) bpm.roundToInt().toString() else "%.1f".format(Locale.ROOT, bpm)
 
 @Composable
-private fun NeighbourLine(label: String, neighbour: SpeedNeighbour) {
+private fun NeighbourLine(label: String, neighbour: SpeedNeighbour, onTempoClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         AsyncImage(
             model = neighbour.song.thumbnailUrl,
@@ -461,8 +493,10 @@ private fun NeighbourLine(label: String, neighbour: SpeedNeighbour) {
             Text(neighbour.song.artist, fontSize = 14.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         neighbour.bpm?.let {
+            // Tapping the tempo gives this song that tempo.
             Box(
-                Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 9.dp),
+                Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))
+                    .clickable(onClick = onTempoClick).padding(horizontal = 14.dp, vertical = 9.dp),
             ) { Text("${speedLabel(it)} bpm", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface) }
         }
     }
@@ -514,5 +548,60 @@ private fun SpeedRuler(bpm: Double, low: Double, high: Double, onChange: (Double
         }
         drawPath(marker, SPEED_GREEN)
         drawLine(SPEED_GREEN, Offset(centre, top), Offset(centre, top + 26.dp.toPx()), strokeWidth = 2.dp.toPx())
+    }
+}
+
+/**
+ * A frosted sheet from the bottom of the screen, no taller than [maxFraction] of it, so the top of the page it
+ * covers stays in view. The glass is the one the speed sheet has.
+ */
+@OptIn(ExperimentalHazeMaterialsApi::class)
+@Composable
+internal fun MixedSheet(
+    hazeState: HazeState,
+    maxFraction: Float,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    HostedAlert { SheetShell(hazeState, maxFraction, onDismiss, content) }
+}
+
+@OptIn(ExperimentalHazeMaterialsApi::class)
+@Composable
+private fun SheetShell(
+    hazeState: HazeState,
+    maxFraction: Float,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val rise = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { rise.animateTo(1f, tween(260)) }
+    Box(
+        Modifier.fillMaxSize().background(SCRIM_COLOR.copy(alpha = SCRIM_COLOR.alpha * rise.value)).clickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+            onClick = onDismiss,
+        ),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = (screenHeight * maxFraction).dp)
+                    .graphicsLayer { translationY = (1f - rise.value) * size.height }
+                    .clip(shape)
+                    .then(
+                        if (reduceDynamicBlur) Modifier.background(MaterialTheme.colorScheme.surface)
+                        else Modifier.optimizedHazeEffect(state = hazeState, style = HazeMaterials.regular(MaterialTheme.colorScheme.surface)),
+                    )
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = {})
+                    .navigationBarsPadding(),
+                content = content,
+            )
+        }
     }
 }

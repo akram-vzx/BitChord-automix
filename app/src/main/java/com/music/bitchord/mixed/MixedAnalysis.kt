@@ -77,6 +77,12 @@ object MixedAnalysis {
     /** Songs to be measured again even though they have measurements: the listener asked for it. */
     private val forced = ConcurrentHashMap.newKeySet<String>()
 
+    /** The song being measured right now, if any. */
+    @Volatile private var current: String? = null
+
+    /** Songs whose measuring was stopped to make way for another one: they go back to the queue, not to "gave up". */
+    private val bumped = ConcurrentHashMap.newKeySet<String>()
+
     private val lock = Any()
     private val queue = LinkedHashMap<String, Song>()
     private var worker: Job? = null
@@ -195,7 +201,18 @@ object MixedAnalysis {
         if (song.localUri == null) return true
 
         AutomixEffort.setBackground(true)
-        val result = EssentiaAnalyzer.analyze(appContext, song, durationSeconds(song))
+        current = id
+        val result = try {
+            EssentiaAnalyzer.analyze(appContext, song, durationSeconds(song))
+        } finally {
+            current = null
+        }
+        if (result == null && bumped.remove(id)) {
+            // Stopped for another song: it waits its turn again, as it was, and nothing is lost.
+            if (again) forced.add(id)
+            add(listOf(song), atFront = false)
+            return true
+        }
         if (result != null && result.isUsable) {
             EssentiaStore.save(appContext, result)
             memory[id] = result
@@ -209,11 +226,20 @@ object MixedAnalysis {
     }
 
     /** Measures [song] again with essentia, whoever measured it before. What it had stays until the new measurement lands. */
-    fun reanalyze(song: Song) {
+    fun reanalyze(song: Song, interrupt: Boolean = false) {
         forced.add(song.videoId)
         gaveUp.remove(song.videoId)
+        if (interrupt) {
+            current?.takeIf { it != song.videoId }?.let { running ->
+                bumped.add(running)
+                EssentiaAnalyzer.cancel(running)
+            }
+        }
         add(listOf(song), atFront = true)
     }
+
+    /** The id of the song being measured now, or null. */
+    fun runningId(): String? = current
 
     /** Gives up on [videoId]: the listener changed their mind. */
     fun cancel(videoId: String) {

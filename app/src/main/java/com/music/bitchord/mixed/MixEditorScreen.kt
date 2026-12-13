@@ -633,8 +633,7 @@ fun MixEditorScreen(
     sheetTool?.let { tool ->
         val current = mix
         if (current != null) {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(onDismissRequest = { sheetTool = null }, sheetState = sheetState) {
+            MixedSheet(hazeState = hazeState, maxFraction = 0.66f, onDismiss = { sheetTool = null }) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(4.dp).height(26.dp).background(Color(tool.argb), RoundedCornerShape(2.dp)))
                     Spacer(Modifier.width(12.dp))

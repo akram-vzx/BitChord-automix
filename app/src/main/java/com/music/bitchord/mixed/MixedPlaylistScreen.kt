@@ -5,6 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,6 +132,7 @@ fun MixedPlaylistScreen(
     }
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
     val working by MixedAnalysis.working.collectAsStateWithLifecycle()
+    val essentiaProgress by EssentiaAnalyzer.progress.collectAsStateWithLifecycle()
     val building by MixedBuilds.inProgress.collectAsStateWithLifecycle()
     val downloads by Downloads.active.collectAsStateWithLifecycle()
 
@@ -133,6 +141,8 @@ fun MixedPlaylistScreen(
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var menuSong by remember { mutableStateOf<Song?>(null) }
+    var menuAnchor by remember { mutableStateOf(Rect.Zero) }
+    var startPending by remember { mutableStateOf<Song?>(null) }
     var speedSong by remember { mutableStateOf<Song?>(null) }
     var reanalysingId by remember { mutableStateOf<String?>(null) }
     var reanalysisSeen by remember { mutableStateOf(false) }
@@ -294,6 +304,7 @@ fun MixedPlaylistScreen(
                         // The tempo the song is played at: its own, times the speed it was given in this playlist.
                         tempo = MixedAnalysis.tempoOf(song)?.let { it.copy(bpm = it.bpm * playlist.rateOf(song)) },
                         analysing = song.videoId in working && MixedAnalysis.tempoOf(song) == null,
+                        progress = essentiaProgress[song.videoId],
                         download = downloads[song.videoId],
                         isCurrent = song.videoId == currentVideoId,
                         isPlaying = isPlaying,
@@ -306,7 +317,10 @@ fun MixedPlaylistScreen(
                                 }
                             }
                         },
-                        onLongClick = { menuSong = song },
+                        onLongClick = { anchor ->
+                            menuAnchor = anchor
+                            menuSong = song
+                        },
                         onRemove = { removing = currentIndex.value },
                         handle = Modifier.pointerInput(Unit) {
                             detectDragGestures(
@@ -423,7 +437,6 @@ fun MixedPlaylistScreen(
         )
     }
 
-    val essentiaProgress by EssentiaAnalyzer.progress.collectAsStateWithLifecycle()
     // The waiting alert of a re-analysis closes by itself once the song is no longer being measured.
     LaunchedEffect(reanalysingId, working) {
         val id = reanalysingId ?: return@LaunchedEffect
@@ -433,20 +446,41 @@ fun MixedPlaylistScreen(
             reanalysisSeen = false
         }
     }
+    fun startReanalysis(song: Song, interrupt: Boolean) {
+        reanalysisSeen = false
+        MixedAnalysis.reanalyze(song, interrupt)
+        reanalysingId = song.videoId
+    }
     menuSong?.let { song ->
         MixedSongMenu(
             hazeState = hazeState,
+            anchor = menuAnchor,
             onReanalyze = {
                 menuSong = null
-                reanalysisSeen = false
-                MixedAnalysis.reanalyze(song)
-                reanalysingId = song.videoId
+                val running = MixedAnalysis.runningId()
+                // One song is measured at a time: asked for while another is, the listener chooses.
+                if (running != null && running != song.videoId) startPending = song else startReanalysis(song, false)
             },
             onChangeSpeed = {
                 menuSong = null
                 speedSong = song
             },
             onDismiss = { menuSong = null },
+        )
+    }
+    startPending?.let { song ->
+        val runningTitle = songs.firstOrNull { it.videoId == MixedAnalysis.runningId() }?.title
+        MixedAlert(
+            hazeState = hazeState,
+            title = "Another song is being analyzed",
+            description = (runningTitle?.let { "“$it” is being analyzed now. " } ?: "") +
+                "Start “${song.title}” first? The other one waits its turn.",
+            confirmLabel = "Start",
+            onConfirm = {
+                startPending = null
+                startReanalysis(song, true)
+            },
+            onDismiss = { startPending = null },
         )
     }
     speedSong?.let { song ->
@@ -488,6 +522,11 @@ fun MixedPlaylistScreen(
                     reanalysingId = null
                 },
                 fraction = shown,
+                // A tap outside only hides it: the song keeps being measured, its row shows how far it is.
+                onHide = {
+                    reanalysingId = null
+                    reanalysisSeen = false
+                },
             )
         }
     }
@@ -632,17 +671,37 @@ private fun SongRow(
     song: Song,
     tempo: SongTempo?,
     analysing: Boolean,
+    progress: Float?,
     download: DownloadState?,
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (Rect) -> Unit,
     onRemove: () -> Unit,
     handle: Modifier,
 ) {
     val pending = song.localUri == null
+    // Where the finger went down, in the window: the menu a long press opens grows from there.
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var lastDown by remember { mutableStateOf(Offset.Zero) }
     Row(
-        Modifier.fillMaxWidth().height(SONG_H).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(start = 4.dp, end = 4.dp),
+        Modifier
+            .fillMaxWidth()
+            .height(SONG_H)
+            .onGloballyPositioned { origin = it.positionInWindow() }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    lastDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position
+                }
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    val point = origin + lastDown
+                    onLongClick(Rect(point.x, point.y, point.x + 1f, point.y + 1f))
+                },
+            )
+            .padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onRemove) {
@@ -671,6 +730,17 @@ private fun SongRow(
                 color = palette.onBackgroundVariant,
                 fontSize = 14.sp,
             )
+            // Being measured: the same line the waiting alert has, with how far along it is.
+            if (progress != null) {
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("${(progress * 100).roundToInt()}%", fontSize = 12.sp, color = palette.onBackgroundVariant)
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {

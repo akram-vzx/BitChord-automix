@@ -37,7 +37,7 @@ data class MixedPlaylist(
     /** Songs whose speed was changed in this playlist: 1.1 plays it 10% faster. Absent means its own speed. */
     val speeds: Map<String, Double> = emptyMap(),
 ) {
-    fun rateOf(song: Song): Double = speeds[song.videoId] ?: 1.0
+    fun rateOf(song: Song): Double = if (MixedSpeeds.ENABLED) speeds[song.videoId] ?: 1.0 else 1.0
 
     val browseId: String get() = MixedPlaylists.PREFIX + id
     val ready: List<Song> get() = songs.filter { it.localUri != null }
