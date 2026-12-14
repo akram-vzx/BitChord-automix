@@ -52,6 +52,8 @@ import com.music.bitchord.ui.components.IosMenuSeparator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.music.bitchord.ui.components.TopFadeBlur
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -602,6 +604,33 @@ private fun SheetShell(
                     .navigationBarsPadding(),
                 content = content,
             )
+        }
+    }
+}
+
+/** Where the mixer's top bar is drawn: outside the page that frosted glass is sampled from, so the blur has something to blur. */
+internal object MixedChromeHost {
+    val entries = mutableStateMapOf<Any, @Composable () -> Unit>()
+
+    @Composable
+    fun Render() {
+        entries.entries.toList().forEach { (token, body) -> key(token) { body() } }
+    }
+}
+
+/** Draws [content] in the host, at the top of the screen over the app's progressive blur, for as long as this is in the composition. */
+@Composable
+internal fun MixedTopChrome(hazeState: HazeState, content: @Composable () -> Unit) {
+    val token = remember { Any() }
+    DisposableEffect(token) { onDispose { MixedChromeHost.entries.remove(token) } }
+    SideEffect {
+        MixedChromeHost.entries[token] = {
+            Box(Modifier.fillMaxWidth()) {
+                TopFadeBlur(hazeState = hazeState, pageColor = MaterialTheme.colorScheme.background)
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                    Box(Modifier.statusBarsPadding()) { content() }
+                }
+            }
         }
     }
 }

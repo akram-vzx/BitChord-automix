@@ -74,9 +74,15 @@ object EssentiaAnalyzer {
         val pcm = File(context.cacheDir, "essentia_${id.hashCode()}.f32")
         try {
             val seconds = withContext(Dispatchers.IO) { decode(context, Uri.parse(localUri), id, durationHintSec, pcm) }
-            if (seconds == null || seconds < 20.0 || id in cancelled) return null
-            val json = runPage(context, id, pcm, seconds) ?: return null
-            if (!json.optBoolean("ok")) return null
+            if (seconds == null || seconds < 20.0 || id in cancelled) {
+                com.music.bitchord.data.TrackLog.d("BitChordMixed", "essentia: $id not decoded (${seconds ?: "could not open"} s)")
+                return null
+            }
+            val json = runPage(context, id, pcm, seconds)
+            if (json == null || !json.optBoolean("ok")) {
+                com.music.bitchord.data.TrackLog.d("BitChordMixed", "essentia: $id gave no beats (${json?.optString("reason") ?: "no answer"})")
+                return null
+            }
             return toAnalysis(id, seconds, json)
         } finally {
             pcm.delete()

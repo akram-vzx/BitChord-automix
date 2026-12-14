@@ -245,6 +245,7 @@ object MixedPlaylists {
      * is measured, one song at a time.
      */
     private fun requestMissing() {
+        refreshUris()
         val songs = _playlists.value.flatMap { it.songs }.distinctBy { it.videoId }
         val missing = songs.filter { song -> song.localUri?.let { Downloads.isMissingLocalFile(it) } ?: true }
         if (missing.isNotEmpty()) {
@@ -256,6 +257,32 @@ object MixedPlaylists {
             missing.forEach { Downloads.enqueue(appContext, it.copy(localUri = null)) }
         }
         MixedAnalysis.enqueue(songs.filter { it.localUri != null && missing.none { m -> m.videoId == it.videoId } })
+    }
+
+    /**
+     * Where a song's file is now. The playlist remembers the address it was added with, and the player asks the
+     * downloads for the current one every time it plays; when the two differ, playing still works and reading the
+     * file for a waveform or a measurement does not, so those ask here.
+     */
+    fun currentUri(song: Song): String? =
+        Downloads.verifiedSavedUri(song.videoId) ?: song.localUri?.takeUnless { Downloads.isMissingLocalFile(it) }
+
+    /** Songs remembered at an address the downloads no longer give are moved to the one they do. */
+    fun refreshUris() {
+        val stale = _playlists.value.flatMap { it.songs }.distinctBy { it.videoId }.filter { song ->
+            song.localUri != null && Downloads.verifiedSavedUri(song.videoId).let { it != null && it != song.localUri }
+        }
+        if (stale.isEmpty()) return
+        mutate(persist = true) { lists ->
+            lists.map { playlist ->
+                playlist.copy(
+                    songs = playlist.songs.map { song ->
+                        val now = if (song.localUri != null && stale.any { it.videoId == song.videoId }) Downloads.verifiedSavedUri(song.videoId) else null
+                        if (now != null && now != song.localUri) song.copy(localUri = now) else song
+                    },
+                )
+            }
+        }
     }
 
     /** Asks again for the songs of [id] that never arrived. */

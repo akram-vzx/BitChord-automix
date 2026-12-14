@@ -133,6 +133,8 @@ fun MixedPlaylistScreen(
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
     val working by MixedAnalysis.working.collectAsStateWithLifecycle()
     val essentiaProgress by EssentiaAnalyzer.progress.collectAsStateWithLifecycle()
+    // Songs remembered at an address the downloads have moved on from are brought up to date when the page opens.
+    LaunchedEffect(playlist.id) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MixedPlaylists.refreshUris() } }
     val building by MixedBuilds.inProgress.collectAsStateWithLifecycle()
     val downloads by Downloads.active.collectAsStateWithLifecycle()
 

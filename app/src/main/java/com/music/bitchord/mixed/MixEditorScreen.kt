@@ -39,6 +39,14 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import com.music.bitchord.playback.smart.MixWaveform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
@@ -401,6 +409,49 @@ fun MixEditorScreen(
         }
     }
 
+    // The songs' headers fold away as the tools list is scrolled up, and come back as it is scrolled down again.
+    val density = LocalDensity.current
+    val headerPx = with(density) { HEADER_HEIGHT.toPx() }
+    var folded by remember { mutableStateOf(0f) }
+    val foldConnection = remember(headerPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0f && folded < 1f) {
+                    val next = (folded - available.y / headerPx).coerceAtMost(1f)
+                    val used = -(next - folded) * headerPx
+                    folded = next
+                    return Offset(0f, used)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0f && folded > 0f) {
+                    val next = (folded - available.y / headerPx).coerceAtLeast(0f)
+                    val used = (folded - next) * headerPx
+                    folded = next
+                    return Offset(0f, used)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    // While a waveform is being dragged the headers give way to the whole songs, to see where in them the blend is.
+    var draggingWave by remember { mutableStateOf(false) }
+    val stripAlpha by animateFloatAsState(
+        targetValue = if (draggingWave) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(180, delayMillis = if (draggingWave) 0 else 700),
+        label = "strip",
+    )
+    val overviewA by produceState<MixWaveform.Bands?>(null, from.videoId, durationA) {
+        delay(500)
+        value = MixWaveCache.overview(context, from, durationA)
+    }
+    val overviewB by produceState<MixWaveform.Bands?>(null, to.videoId, durationB) {
+        delay(900)
+        value = MixWaveCache.overview(context, to, durationB)
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -409,6 +460,7 @@ fun MixEditorScreen(
             .navigationBarsPadding(),
     ) {
         // ---- top bar: the page's own round button and pill, so a glass setting changes them with the rest -----------
+        MixedTopChrome(hazeState) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleIconButton(
                 icon = Icons.Rounded.Close,
@@ -476,6 +528,9 @@ fun MixEditorScreen(
                 filled = false,
             )
         }
+        }
+        // The bar itself is drawn by the host, over the blur; this is the room it takes.
+        Spacer(Modifier.height(64.dp))
 
         val current = mix
         if (current == null || analysisA == null || analysisB == null) {
@@ -489,6 +544,15 @@ fun MixEditorScreen(
         }
 
         // ---- the graph ------------------------------------------------------------
+        HeaderSlot(fold = { folded }) {
+            Box {
+                MixSongHeader(from, analysisA, durationA, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
+                MixOverviewStrip(
+                    overviewA, durationA, current.outStartSec, current.outStartSec + current.lengthSec, dimFirstQuarter = true,
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
+                )
+            }
+        }
         MixGraph(
             mix = current,
             gridA = gridA,
@@ -533,10 +597,20 @@ fun MixEditorScreen(
             onScrub = { scrub(it) },
             barsMenu = barsMenu,
             onBarsMenu = { barsMenu = it },
+            onDragging = { draggingWave = it },
         )
+        HeaderSlot(fold = { folded }) {
+            Box {
+                MixSongHeader(to, analysisB, durationB, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
+                MixOverviewStrip(
+                    overviewB, durationB, current.inCueSec, current.inCueSec + current.lengthSec * current.incomingRate, dimFirstQuarter = false,
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
+                )
+            }
+        }
 
         // ---- everything below the graph scrolls ----------------------------------------
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).nestedScroll(foldConnection)) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             val tool = customTool
             if (tool != null && editingLane != null) {
@@ -750,6 +824,7 @@ private fun MixGraph(
     onScrub: (Double) -> Unit,
     barsMenu: Boolean,
     onBarsMenu: (Boolean) -> Unit,
+    onDragging: (Boolean) -> Unit,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val currentMix by rememberUpdatedState(mix)
@@ -757,6 +832,7 @@ private fun MixGraph(
     val onChangeNow by rememberUpdatedState(onChange)
     val onSnapNow by rememberUpdatedState(onSnap)
     val onPickLaneNow by rememberUpdatedState(onPickLane)
+    val onDraggingNow by rememberUpdatedState(onDragging)
     val onScrubNow by rememberUpdatedState(onScrub)
     var dragNode by remember { mutableIntStateOf(-1) }
 
@@ -864,6 +940,15 @@ private fun MixGraph(
                         rawOut = currentMix.outStartSec
                         rawIn = currentMix.inCueSec
                         lastSnapped = Double.NaN
+                        if (deck >= 0) onDraggingNow(true)
+                    },
+                    onDragEnd = {
+                        deck = -1
+                        onDraggingNow(false)
+                    },
+                    onDragCancel = {
+                        deck = -1
+                        onDraggingNow(false)
                     },
                     onDrag = { change, amount ->
                         if (deck < 0) return@detectDragGestures
@@ -1440,3 +1525,23 @@ private const val MIN_PRE_BLEND_SECONDS = 0.75
 
 /** A loop is built before it plays; the audition starts this long before the blend so that it can be. */
 private const val LOOP_PREVIEW_LEAD_SECONDS = 9.0
+
+/**
+ * A song's header, folding away as [fold] goes from 0 to 1: it gets shorter and fainter, and what is under it
+ * moves up. Read inside layout and drawing only, so folding does not recompose the page.
+ */
+@Composable
+private fun HeaderSlot(fold: () -> Float, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val full = HEADER_HEIGHT.roundToPx()
+                val placeable = measurable.measure(constraints.copy(minHeight = full, maxHeight = full))
+                val height = (full * (1f - fold())).roundToInt()
+                layout(placeable.width, height) { placeable.placeRelative(0, 0) }
+            }
+            .clipToBounds()
+            .graphicsLayer { alpha = 1f - fold() },
+    ) { content() }
+}

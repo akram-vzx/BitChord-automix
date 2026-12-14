@@ -41,6 +41,21 @@ object MixWaveCache {
     private const val BINS_PER_SECOND = 40
     private const val MAX_ENTRIES = 24
 
+    private val overviews = ConcurrentHashMap<String, MixWaveform.Bands>()
+
+    /** The whole song at a few bins a second: enough to see where the blend sits in it, cheap to keep. */
+    suspend fun overview(context: Context, song: Song, durationSec: Double): MixWaveform.Bands? {
+        overviews[song.videoId]?.let { return it }
+        val uri = MixedPlaylists.currentUri(song) ?: return null
+        if (durationSec <= 1.0) return null
+        val bins = (durationSec * 3).toInt().coerceIn(64, 1500)
+        val bands = withContext(Dispatchers.IO) {
+            runCatching { MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, 0.0, durationSec, bins) }.getOrNull()
+        } ?: return null
+        overviews[song.videoId] = bands
+        return bands
+    }
+
     private val slices = ConcurrentHashMap<String, WaveSlice>()
     private val order = ArrayDeque<String>()
 
@@ -50,7 +65,7 @@ object MixWaveCache {
      * frame. Decodes it on a background thread if it is not here already.
      */
     suspend fun load(context: Context, song: Song, durationSec: Double, needFrom: Double, needTo: Double): WaveSlice? {
-        val uri = song.localUri ?: return null
+        val uri = MixedPlaylists.currentUri(song) ?: return null
         if (durationSec <= 0.0) return null
         val from = fromFor(needFrom)
         val to = min(durationSec, toFor(needTo))
@@ -60,11 +75,18 @@ object MixWaveCache {
         val key = keyFor(song, needFrom, needTo)
         slices[key]?.let { touch(key); return it }
         val bins = ((to - from) * BINS_PER_SECOND).toInt().coerceAtLeast(64)
-        val slice = withContext(Dispatchers.IO) {
+        val slice: WaveSlice? = withContext(Dispatchers.IO) {
             runCatching {
                 MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, from, to, bins)
             }.getOrNull()
-        }?.let { WaveSlice(from, to, it) } ?: return null
+        }?.let { WaveSlice(from, to, it) }
+        if (slice == null) {
+            com.music.bitchord.data.TrackLog.d(
+                "BitChordMixed",
+                "no waveform for ${song.videoId}: file $uri, ${"%.1f".format(java.util.Locale.ROOT, from)}-${"%.1f".format(java.util.Locale.ROOT, to)}s of $durationSec",
+            )
+            return null
+        }
         synchronized(order) {
             slices[key] = slice
             order.remove(key)

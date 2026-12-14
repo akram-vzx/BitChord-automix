@@ -83,6 +83,9 @@ object MixedAnalysis {
     /** Songs whose measuring was stopped to make way for another one: they go back to the queue, not to "gave up". */
     private val bumped = ConcurrentHashMap.newKeySet<String>()
 
+    /** Songs the listener cancelled: stopping them is not a failure to report. */
+    private val userStopped = ConcurrentHashMap.newKeySet<String>()
+
     private val lock = Any()
     private val queue = LinkedHashMap<String, Song>()
     private var worker: Job? = null
@@ -198,12 +201,16 @@ object MixedAnalysis {
             warm(listOf(song))
             if (memory[id]?.isUsable == true) return true
         }
-        if (song.localUri == null) return true
+        val uri = MixedPlaylists.currentUri(song)
+        if (uri == null) {
+            com.music.bitchord.data.TrackLog.d("BitChordMixed", "no readable file for $id; left as it is")
+            return true
+        }
 
         AutomixEffort.setBackground(true)
         current = id
         val result = try {
-            EssentiaAnalyzer.analyze(appContext, song, durationSeconds(song))
+            EssentiaAnalyzer.analyze(appContext, song.copy(localUri = uri), durationSeconds(song))
         } finally {
             current = null
         }
@@ -212,6 +219,17 @@ object MixedAnalysis {
             if (again) forced.add(id)
             add(listOf(song), atFront = false)
             return true
+        }
+        val stopped = userStopped.remove(id)
+        if (result == null && again && !stopped) {
+            // Asked for by the listener and not possible: say so, rather than let the row go quiet.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(
+                    appContext,
+                    "Couldn't analyze \u201c${song.title}\u201d. If it plays but won't analyze, downloading it again can fix it.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
         }
         if (result != null && result.isUsable) {
             EssentiaStore.save(appContext, result)
@@ -244,6 +262,7 @@ object MixedAnalysis {
     /** Gives up on [videoId]: the listener changed their mind. */
     fun cancel(videoId: String) {
         forced.remove(videoId)
+        userStopped.add(videoId)
         EssentiaAnalyzer.cancel(videoId)
     }
 

@@ -583,6 +583,11 @@ private fun BitChordApp(
     // rather than inside the bar because the page's scroll is what drives it,
     // and the page is a sibling of the bar rather than a child.
     val navBarScroll = rememberFloatingTabBarScrollConnection()
+    // In the mixer the bar is always the small one: nothing in there scrolls the page it belongs to.
+    val mixerOpen by com.music.bitchord.mixed.MixedUiState.editorOpen.collectAsStateWithLifecycle()
+    LaunchedEffect(mixerOpen, navBarScroll.isInline) {
+        if (mixerOpen && !navBarScroll.isInline) navBarScroll.inline()
+    }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     // Explore loads the first time it's shown, not at launch beside Home.
     LaunchedEffect(selectedTab) {
@@ -6315,6 +6320,7 @@ private fun BitChordApp(
         // Over the page and its frosted bars, under nothing but the alerts.
         DacVolumeHud(hazeState)
 
+        com.music.bitchord.mixed.MixedChromeHost.Render()
         com.music.bitchord.mixed.MixedAlertHost.Render()
 
         blockedAddonSong?.let { song ->
