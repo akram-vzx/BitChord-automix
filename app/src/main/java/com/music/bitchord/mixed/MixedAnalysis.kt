@@ -88,6 +88,14 @@ object MixedAnalysis {
     /** A song the listener asked to have measured and whose file could not be read: they are asked whether to fetch it again. */
     val unreadable: StateFlow<Song?> = _unreadable.asStateFlow()
 
+    /** Forgets what is known of [videoId]: its measurement, in memory and on disk, and any waiting for it. */
+    fun forget(videoId: String) {
+        memory.remove(videoId)
+        gaveUp.remove(videoId)
+        forced.remove(videoId)
+        EssentiaStore.delete(appContext, videoId)
+    }
+
     fun clearUnreadable() {
         _unreadable.value = null
     }

@@ -533,15 +533,27 @@ fun MixedPlaylistScreen(
         }
     }
     val unreadable by MixedAnalysis.unreadable.collectAsStateWithLifecycle()
+    LaunchedEffect(unreadable) {
+        if (unreadable != null) {
+            reanalysingId = null
+            reanalysisSeen = false
+        }
+    }
     unreadable?.takeIf { bad -> songs.any { it.videoId == bad.videoId } }?.let { bad ->
         MixedAlert(
             hazeState = hazeState,
             title = "This song can't be read",
-            description = "\u201c${bad.title}\u201d plays, but its file can't be opened to be analyzed. Download it again?",
-            confirmLabel = "Download again",
+            description = "\u201c${bad.title}\u201d plays, but its file can't be opened to be analyzed. " +
+                "It will be removed from the app, with everything saved for it, and the app will restart. Add it again after that.",
+            confirmLabel = "Remove and restart",
             onConfirm = {
                 MixedAnalysis.clearUnreadable()
-                scope.launch(kotlinx.coroutines.Dispatchers.IO) { MixedPlaylists.redownload(bad) }
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    MixedPlaylists.purgeSong(bad)
+                    // Time for what was just saved to reach the disk before the process goes.
+                    kotlinx.coroutines.delay(900)
+                    restartApp(context)
+                }
             },
             onDismiss = { MixedAnalysis.clearUnreadable() },
         )

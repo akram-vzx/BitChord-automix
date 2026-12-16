@@ -25,39 +25,67 @@ class BeatGrid(private val analysis: TrackAnalysis) {
     /** Where the first beat falls, so the grid is anchored to the music, not to second zero. */
     private val origin: Double = analysis.firstBeat.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
-    fun snap(seconds: Double): Double {
-        if (seconds <= origin) return origin
-        val beats = ((seconds - origin) / beatSec).roundToInt()
-        return origin + beats * beatSec
-    }
+    /**
+     * The nearest beat. The beat does not change inside a song, so the grid goes on in both directions by its own
+     * pattern, past the start and past the end, where a song dragged beyond its limit still has beats to land on.
+     */
+    fun snap(seconds: Double): Double = origin + ((seconds - origin) / beatSec).roundToInt() * beatSec
 
-    /** The nearest bar line — a downbeat when the analysis found them, else every fourth beat. */
+    /** The nearest bar line ? a downbeat when the analysis found them, else every fourth beat, and the same pattern beyond them. */
     fun snapToBar(seconds: Double): Double {
-        val downbeats = analysis.downbeats
-        if (downbeats.isNotEmpty()) return downbeats.minByOrNull { abs(it - seconds) } ?: snap(seconds)
         val bar = beatSec * 4
-        if (seconds <= origin) return origin
-        return origin + ((seconds - origin) / bar).roundToInt() * bar
+        val downbeats = analysis.downbeats
+        if (downbeats.isEmpty()) return origin + ((seconds - origin) / bar).roundToInt() * bar
+        val first = downbeats.first()
+        val last = downbeats.last()
+        return when {
+            seconds < first -> first - ((first - seconds) / bar).roundToInt() * bar
+            seconds > last -> last + ((seconds - last) / bar).roundToInt() * bar
+            else -> downbeats.minByOrNull { abs(it - seconds) } ?: seconds
+        }
     }
 
+    /** Every bar line from [from] to [to]: the analysis's own downbeats, and the pattern carried on either side of them. */
+    private fun barTimes(from: Double, to: Double): List<Double> {
+        val bar = beatSec * 4
+        val bars = analysis.downbeats
+        val result = ArrayList<Double>()
+        if (bars.isEmpty()) {
+            var n = kotlin.math.ceil((from - origin) / bar).toLong()
+            while (true) {
+                val t = origin + n * bar
+                if (t > to) break
+                if (t >= from) result += t
+                n++
+            }
+            return result
+        }
+        for (t in bars) if (t in from..to) result += t
+        var before = bars.first() - bar
+        while (before >= from) {
+            if (before <= to) result += before
+            before -= bar
+        }
+        var after = bars.last() + bar
+        while (after <= to) {
+            if (after >= from) result += after
+            after += bar
+        }
+        return result.sorted()
+    }
     /**
      * Every beat from [from] to [to], as (time, isBarLine). Bar lines are the analysis's own downbeats; the beats
      * between them are the grid from the first beat, skipping any that fall on a bar line.
      */
     fun lines(from: Double, to: Double): List<Pair<Double, Boolean>> {
         val result = ArrayList<Pair<Double, Boolean>>()
-        val bars = analysis.downbeats
-        if (bars.isNotEmpty()) {
-            for (t in bars) if (t in from..to) result += t to true
-        }
-        var n = kotlin.math.ceil((from - origin) / beatSec).toLong().coerceAtLeast(0)
+        val bars = barTimes(from, to)
+        for (t in bars) result += t to true
+        var n = kotlin.math.ceil((from - origin) / beatSec).toLong()
         while (true) {
             val t = origin + n * beatSec
             if (t > to) break
-            if (t >= from) {
-                if (bars.isEmpty()) result += t to (n % 4L == 0L)
-                else if (bars.none { abs(it - t) < beatSec * 0.3 }) result += t to false
-            }
+            if (t >= from && bars.none { abs(it - t) < beatSec * 0.3 }) result += t to false
             n++
         }
         return result

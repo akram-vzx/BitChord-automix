@@ -2020,7 +2020,14 @@ class CrossfadeController(
         // landing as an abrupt cut, which is precisely the failure a cued
         // transition is supposed to avoid.
         val span = effectiveFadeSpan(player)
-        val elapsed = (inClock.read(player) - incomingCueTimeMs).coerceAtLeast(0.0).toFloat()
+        // A hand-made blend keeps time by the song going out, which has been playing steadily, so its lines start
+        // when the mix says they do, however early or late the incoming player got going. The incoming song is
+        // brought to its place separately (see fixStartOffset); it no longer drags the lines with it.
+        val elapsed = if (render.manual != null) {
+            ((outClock.read(out) - (fadeEndMs - fadeMs)) * (if (render.advanced) mediaRatio else 1.0)).coerceAtLeast(0.0).toFloat()
+        } else {
+            (inClock.read(player) - incomingCueTimeMs).coerceAtLeast(0.0).toFloat()
+        }
         // Advanced: [fadeMs] is outgoing time, and a stretched incoming track
         // covers `rate` times as much of its own timeline in it — unscaled, a
         // 4% stretch finished the blend 4% early and left the incoming drop

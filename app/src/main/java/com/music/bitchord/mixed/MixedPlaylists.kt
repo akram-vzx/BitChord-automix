@@ -267,6 +267,21 @@ object MixedPlaylists {
     fun currentUri(song: Song): String? =
         Downloads.verifiedSavedUri(song.videoId) ?: song.localUri?.takeUnless { Downloads.isMissingLocalFile(it) }
 
+    /** Everything the app keeps of [song]: its file, what was measured of it, and its place in every mixed playlist. */
+    suspend fun purgeSong(song: Song) {
+        Downloads.delete(appContext, song.videoId)
+        MixedAnalysis.forget(song.videoId)
+        mutate { lists ->
+            lists.map { playlist ->
+                playlist.copy(
+                    songs = playlist.songs.filterNot { it.videoId == song.videoId },
+                    transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == song.videoId } },
+                    speeds = playlist.speeds - song.videoId,
+                )
+            }
+        }
+    }
+
     /** The file the downloads hold for [song] cannot be read: it is taken out, and the song is fetched again. */
     suspend fun redownload(song: Song) {
         Downloads.delete(appContext, song.videoId)

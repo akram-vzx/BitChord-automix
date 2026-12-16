@@ -316,6 +316,10 @@ internal object EssentiaStore {
         )
     }.getOrNull()
 
+    fun delete(context: Context, id: String) {
+        runCatching { fileFor(context, id).delete() }
+    }
+
     fun save(context: Context, analysis: TrackAnalysis) {
         runCatching {
             val obj = JSONObject()

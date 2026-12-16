@@ -227,7 +227,7 @@ private fun MixedProgressCard(
  * that did fire swallows its own lift, so the tap underneath does not go off as well.
  */
 internal fun Modifier.easterEggHold(
-    holdMs: Long = 4_000L,
+    holdMs: Long = 3_000L,
     onRelease: () -> Unit = {},
     onHold: () -> Unit,
 ): Modifier = pointerInput(Unit) {
@@ -351,6 +351,7 @@ internal fun MixedSongMenu(
             anchor = anchor,
             onDismiss = { close(onDismiss) },
             hazeState = hazeState,
+            anchorIsPoint = true,
         ) {
             IosMenuRow(label = "Re-analyze", icon = Icons.Rounded.Adjust, onClick = { close(onReanalyze) })
             if (MixedSpeeds.ENABLED) {

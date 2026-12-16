@@ -119,7 +119,7 @@ import kotlin.math.roundToInt
 
 private val GREEN = Color(0xFF1ED760)
 private val WINDOW = Color(0xFF26262B)
-private val GRAPH_HEIGHT = 330.dp
+private val GRAPH_HEIGHT = 318.dp
 private val BAR_OPTIONS = listOf(1, 2, 4, 8, 16, 32)
 private val CONTROL_WIDTH = 71.dp
 private val CONTROL_HEIGHT = 32.dp
@@ -479,7 +479,9 @@ fun MixEditorScreen(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            // The page takes every touch that nothing in it does: without this, a tap on an empty part of it fell
+            // through to the song list under it, and played a song.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
             .navigationBarsPadding(),
     ) {
         // ---- top bar: the page's own round button and pill, so a glass setting changes them with the rest -----------
@@ -552,9 +554,6 @@ fun MixEditorScreen(
             )
         }
         }
-        // The bar itself is drawn by the host, over the blur; this is the room it takes.
-        Spacer(Modifier.height(64.dp))
-
         val current = mix
         if (current == null || analysisA == null || analysisB == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -569,13 +568,16 @@ fun MixEditorScreen(
         // ---- everything below the graph scrolls ----------------------------------------
         Box(Modifier.weight(1f).nestedScroll(foldConnection)) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                // The bar is drawn by the host, over a blur of what is under it: the page scrolls beneath it, and
+                // this is the room it takes at rest (the status bar, the buttons, and a little air).
+                Spacer(Modifier.statusBarsPadding().height(74.dp))
         // ---- the graph ------------------------------------------------------------
         HeaderSlot(fold = { folded }) {
             Box {
-                MixSongHeader(from, analysisA, durationA, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.offset(y = 10.dp).align(Alignment.Center))
+                MixSongHeader(from, analysisA, durationA, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
                 MixOverviewStrip(
                     overviewA, durationA, current.outStartSec, current.outStartSec + current.lengthSec, dimFirstQuarter = true,
-                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.offset(y = 10.dp).align(Alignment.Center),
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
                 )
             }
         }
@@ -627,10 +629,10 @@ fun MixEditorScreen(
         )
         HeaderSlot(fold = { folded }) {
             Box {
-                MixSongHeader(to, analysisB, durationB, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.offset(y = (-10).dp).align(Alignment.Center))
+                MixSongHeader(to, analysisB, durationB, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
                 MixOverviewStrip(
                     overviewB, durationB, current.inCueSec, current.inCueSec + current.lengthSec * current.incomingRate, dimFirstQuarter = false,
-                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.offset(y = (-10).dp).align(Alignment.Center),
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
                 )
             }
         }
@@ -1123,7 +1125,7 @@ private class GraphGeometry(val width: Float, val height: Float, val mix: Manual
     val left = width * 0.17f
     val right = width * 0.83f
     val pxPerSec: Float = if (mix.lengthSec > 0) (right - left) / mix.lengthSec.toFloat() else 0f
-    val gap = height * 0.12f
+    val gap = height * 0.09f
     val deckHeight = (height - gap - height * 0.1f) / 2f
     val topDeckTop = 0f
     val bottomDeckTop = deckHeight + gap
