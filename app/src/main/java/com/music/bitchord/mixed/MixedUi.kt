@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.sp
 /** The key badge of the playlist rows: a Camelot code on a colour that moves round the wheel with it. */
 @Composable
 fun CamelotBadge(key: CamelotKey, modifier: Modifier = Modifier) {
-    val color = Color.hsv(Camelot.hue(key), if (key.minor) 0.42f else 0.62f, 0.96f)
+    val color = CamelotColors.of(key)
     Box(
         modifier = modifier
             .background(color, RoundedCornerShape(6.dp))
@@ -23,7 +23,7 @@ fun CamelotBadge(key: CamelotKey, modifier: Modifier = Modifier) {
     ) {
         Text(
             text = key.label,
-            color = Color(0xFF101010),
+            color = CamelotColors.textOn(color),
             fontSize = 12.sp,
             fontWeight = FontWeight.ExtraBold,
         )
@@ -35,4 +35,42 @@ internal fun formatDuration(text: String?): String = text?.takeIf { it.isNotBlan
 internal fun Double.asClock(): String {
     val total = this.coerceAtLeast(0.0).toInt()
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/** The Camelot wheel's own colours, read off the wheel: one for each number, in the minor (A) ring and the major (B) ring. */
+internal object CamelotColors {
+    private val MINOR = longArrayOf(
+        0xFF0DBABE,
+        0xFF1F7DCB,
+        0xFF2D29C1,
+        0xFF7B22BA,
+        0xFFCE1EB8,
+        0xFFD41E76,
+        0xFFD31E25,
+        0xFFD96F17,
+        0xFFCEBA03,
+        0xFF70C512,
+        0xFF0DC124,
+        0xFF0BC273,
+    )
+    private val MAJOR = longArrayOf(
+        0xFF07BFC0,
+        0xFF1878C9,
+        0xFF2E2AC1,
+        0xFF7F24C2,
+        0xFFCC20BD,
+        0xFFD31C76,
+        0xFFD31D24,
+        0xFFD87115,
+        0xFFCBBC01,
+        0xFF6BC50D,
+        0xFF09C31E,
+        0xFF07C271,
+    )
+
+    fun of(key: CamelotKey): Color = Color((if (key.minor) MINOR else MAJOR)[(key.number - 1).coerceIn(0, 11)])
+
+    /** Dark text on the light colours of the wheel, white on the dark ones, as the wheel itself does. */
+    fun textOn(color: Color): Color =
+        if (0.299f * color.red + 0.587f * color.green + 0.114f * color.blue > 0.62f) Color(0xFF101010) else Color.White
 }

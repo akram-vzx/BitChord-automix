@@ -532,6 +532,20 @@ fun MixedPlaylistScreen(
             )
         }
     }
+    val unreadable by MixedAnalysis.unreadable.collectAsStateWithLifecycle()
+    unreadable?.takeIf { bad -> songs.any { it.videoId == bad.videoId } }?.let { bad ->
+        MixedAlert(
+            hazeState = hazeState,
+            title = "This song can't be read",
+            description = "\u201c${bad.title}\u201d plays, but its file can't be opened to be analyzed. Download it again?",
+            confirmLabel = "Download again",
+            onConfirm = {
+                MixedAnalysis.clearUnreadable()
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { MixedPlaylists.redownload(bad) }
+            },
+            onDismiss = { MixedAnalysis.clearUnreadable() },
+        )
+    }
     if (renaming) {
         MixedInputAlert(
             hazeState = hazeState,

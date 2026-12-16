@@ -345,6 +345,7 @@ internal fun MixedSongMenu(
                 then()
             }
         }
+        Box(Modifier.fillMaxSize()) {
         IosMenuPopover(
             item = if (open) true else null,
             anchor = anchor,
@@ -356,6 +357,7 @@ internal fun MixedSongMenu(
                 IosMenuSeparator()
                 IosMenuRow(label = "Change song speed", icon = Icons.Rounded.Speed, onClick = { close(onChangeSpeed) })
             }
+        }
         }
     }
 }

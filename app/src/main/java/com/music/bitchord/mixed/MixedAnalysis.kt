@@ -83,6 +83,15 @@ object MixedAnalysis {
     /** Songs whose measuring was stopped to make way for another one: they go back to the queue, not to "gave up". */
     private val bumped = ConcurrentHashMap.newKeySet<String>()
 
+    private val _unreadable = MutableStateFlow<Song?>(null)
+
+    /** A song the listener asked to have measured and whose file could not be read: they are asked whether to fetch it again. */
+    val unreadable: StateFlow<Song?> = _unreadable.asStateFlow()
+
+    fun clearUnreadable() {
+        _unreadable.value = null
+    }
+
     /** Songs the listener cancelled: stopping them is not a failure to report. */
     private val userStopped = ConcurrentHashMap.newKeySet<String>()
 
@@ -203,7 +212,7 @@ object MixedAnalysis {
         }
         val uri = MixedPlaylists.currentUri(song)
         if (uri == null) {
-            com.music.bitchord.data.TrackLog.d("BitChordMixed", "no readable file for $id; left as it is")
+            logMixed("no readable file for $id; left as it is")
             return true
         }
 
@@ -223,13 +232,7 @@ object MixedAnalysis {
         val stopped = userStopped.remove(id)
         if (result == null && again && !stopped) {
             // Asked for by the listener and not possible: say so, rather than let the row go quiet.
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(
-                    appContext,
-                    "Couldn't analyze \u201c${song.title}\u201d. If it plays but won't analyze, downloading it again can fix it.",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-            }
+            _unreadable.value = song
         }
         if (result != null && result.isUsable) {
             EssentiaStore.save(appContext, result)
@@ -272,22 +275,6 @@ object MixedAnalysis {
      * without them reads as "no evidence", so a mixed playlist asks for them
      * itself and waits, rather than marking every song as unmeasurable.
      */
-    private suspend fun ensureModels(): Boolean {
-        MixedAnalyzer.get(appContext) // creating it installs AutomixModels
-        if (AutomixModels.state.value is AutomixModels.State.Ready) return true
-        AutomixModels.download()
-        delay(1_000)
-        val began = SystemClock.elapsedRealtime()
-        while (SystemClock.elapsedRealtime() - began < MODEL_WAIT_MS) {
-            when (AutomixModels.state.value) {
-                is AutomixModels.State.Ready -> return true
-                is AutomixModels.State.Failed -> return false
-                else -> delay(500)
-            }
-        }
-        return false
-    }
-
     /** The length the song's row states, 0 when it states none. Never touches the disk, so it is safe while drawing. */
     fun listedSeconds(song: Song): Double = parseClock(song.durationText) ?: 0.0
 

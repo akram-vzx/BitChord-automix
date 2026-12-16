@@ -62,12 +62,13 @@ internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Do
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (key != null) {
+                    val keyColor = CamelotColors.of(key)
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(Color.hsv(((key.number - 1) * 30f) % 360f, 0.5f, 0.95f))
+                            .background(keyColor)
                             .padding(horizontal = 6.dp, vertical = 1.dp),
-                    ) { Text(key.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Black) }
+                    ) { Text(key.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CamelotColors.textOn(keyColor)) }
                 }
                 Text(clockText(durationSec), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

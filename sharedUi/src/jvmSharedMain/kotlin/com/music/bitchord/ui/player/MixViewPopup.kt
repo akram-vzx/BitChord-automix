@@ -396,7 +396,7 @@ private fun DeckNumbers(deck: MixDeck) {
             camelotOf(deck.key)?.let { camelot ->
                 Text(
                     text = camelot.code,
-                    color = Color(0xFF151515),
+                    color = camelot.text,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
@@ -733,7 +733,7 @@ private fun formatDeckDuration(ms: Long): String {
     return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
 }
 
-private class Camelot(val code: String, val color: Color)
+private class Camelot(val code: String, val color: Color, val text: Color)
 
 /** Pitch classes as the analyzer spells them, sharps and flats both. */
 private val PitchClasses = mapOf(
@@ -745,8 +745,35 @@ private val PitchClasses = mapOf(
 private val MajorCamelot = intArrayOf(8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1)
 private val MinorCamelot = intArrayOf(5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10)
 
-/** The wheel's hue for each number, 1 through 12. */
-private val CamelotHues = floatArrayOf(165f, 135f, 100f, 55f, 30f, 10f, 345f, 310f, 280f, 245f, 215f, 190f)
+/** The wheel's own colours, read off the wheel, for each number 1 through 12: the minor (A) ring, then the major (B) ring. */
+private val CamelotMinorColors = longArrayOf(
+        0xFF0DBABE,
+        0xFF1F7DCB,
+        0xFF2D29C1,
+        0xFF7B22BA,
+        0xFFCE1EB8,
+        0xFFD41E76,
+        0xFFD31E25,
+        0xFFD96F17,
+        0xFFCEBA03,
+        0xFF70C512,
+        0xFF0DC124,
+        0xFF0BC273,
+)
+private val CamelotMajorColors = longArrayOf(
+        0xFF07BFC0,
+        0xFF1878C9,
+        0xFF2E2AC1,
+        0xFF7F24C2,
+        0xFFCC20BD,
+        0xFFD31C76,
+        0xFFD31D24,
+        0xFFD87115,
+        0xFFCBBC01,
+        0xFF6BC50D,
+        0xFF09C31E,
+        0xFF07C271,
+)
 
 /** "F minor" → 4A, tinted the way DJ software colours its key wheel; null for a key it cannot read. */
 private fun camelotOf(key: String): Camelot? {
@@ -759,9 +786,9 @@ private fun camelotOf(key: String): Camelot? {
         else -> return null
     }
     val number = if (minor) MinorCamelot[pitch] else MajorCamelot[pitch]
-    val hue = CamelotHues[number - 1]
-    val color = if (minor) Color.hsv(hue, 0.32f, 0.93f) else Color.hsv(hue, 0.62f, 0.9f)
-    return Camelot("$number${if (minor) "A" else "B"}", color)
+    val color = Color((if (minor) CamelotMinorColors else CamelotMajorColors)[number - 1])
+    val light = 0.299f * color.red + 0.587f * color.green + 0.114f * color.blue > 0.62f
+    return Camelot("$number${if (minor) "A" else "B"}", color, if (light) Color(0xFF151515) else Color.White)
 }
 
 /**

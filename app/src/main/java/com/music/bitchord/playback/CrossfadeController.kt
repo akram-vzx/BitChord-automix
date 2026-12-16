@@ -527,6 +527,15 @@ class CrossfadeController(
      * refining pass landing mid-blend cannot move the grid under the glow.
      */
     private var outgoingAnalysis = TrackAnalysis()
+
+    /** The beat offset a hand-made blend was made with, in the incoming track's seconds: the lock holds it, not zero. NaN: none to hold. */
+    private var phaseTarget = 0.0
+    private var phasePeriod = 0.0
+
+    /** Whether the one correction of the incoming song's place has been made in this blend. */
+    private var seekFixed = false
+    private val startSamples = DoubleArray(3)
+    private var startCount = 0
     private var incomingAnalysis = TrackAnalysis()
     private var bailStartedAt = 0L
     private var armDeadline = 0L
@@ -1210,7 +1219,9 @@ class CrossfadeController(
             AppSettings.smartTransitionWindow.value = null
             return
         }
-        val manualMix = mixedJoin?.transition?.mix
+        // A song dragged past its limit in the editor: the engine plays the stretch the two songs share.
+        val fitted = mixedJoin?.transition?.mix?.let { MixedPlayback.fit(it, duration / 1000.0) }
+        val manualMix = fitted?.mix
         mixedRun = manualMix != null
 
         val plan = if (manualMix != null) {
@@ -1220,6 +1231,7 @@ class CrossfadeController(
                 com.music.bitchord.mixed.MixedAnalysis.analysisOf(nextItem.mediaId) ?: nextAnalysis,
                 duration / 1000.0,
                 com.music.bitchord.mixed.MixedSpeeds.rateOf(currentItem.mediaId).toDouble(),
+                fitted,
             )
         } else planTransition(
             analysis = currentAnalysis,
@@ -1823,6 +1835,16 @@ class CrossfadeController(
      * first sounded put a song on screen that could barely be heard yet, under
      * one that was still plainly playing.
      */
+    /**
+     * The analysis of the song in [item]: for a mixed playlist's blend the one its own measuring made, which the
+     * Automix store does not hold, so the beat lock has a grid to work with.
+     */
+    private fun analysisOfItem(item: MediaItem?): TrackAnalysis {
+        if (item == null) return TrackAnalysis()
+        if (render.manual != null) com.music.bitchord.mixed.MixedAnalysis.analysisOf(item.mediaId)?.let { return it }
+        return analysisFor(item)
+    }
+
     private fun startFade() {
         val out = outgoing ?: return bail()
         val into = incoming ?: return bail()
@@ -1842,8 +1864,12 @@ class CrossfadeController(
             rampStep = rampSteps
             out.setPlaybackSpeed((AppSettings.playbackSpeed.value * outgoingPlaybackRate).toFloat())
         }
-        outgoingAnalysis = out.currentMediaItem?.let(analysisFor) ?: TrackAnalysis()
-        incomingAnalysis = into.currentMediaItem?.let(analysisFor) ?: TrackAnalysis()
+        outgoingAnalysis = analysisOfItem(out.currentMediaItem)
+        incomingAnalysis = analysisOfItem(into.currentMediaItem)
+        seekFixed = false
+        startCount = 0
+        // A hand-made blend keeps the offset it was made with, the listener's own nudges included.
+        phaseTarget = render.manual?.let { phaseErrorAt(it.outStartSec, it.inCueSec) } ?: 0.0
 
         Log.d(TAG, "blend start at cue=${into.currentPosition}ms out=${out.currentPosition}ms")
 
@@ -2036,6 +2062,7 @@ class CrossfadeController(
             headroomFor(mixRise(outgoingAt), outgoingLevel(elapsed / wallSpan + tracks.outgoingLeadMs() / span.toFloat(), wallSpan)),
         )
         if (render.phaseLock) holdPhase(out, player, progress)
+        if (render.manual != null) fixStartOffset(out, player, progress)
 
         // The midpoint, or sooner if the outgoing track is about to run out
         // from under it: until the handoff its queue still runs on past the
@@ -3859,13 +3886,18 @@ class CrossfadeController(
             return
         }
         // Once the outgoing track is on its way out its beat stops mattering.
-        if (progress >= LOCK_UNTIL || now < lockQuietUntil) return
+        if (progress >= LOCK_UNTIL || now < lockQuietUntil || phaseTarget.isNaN()) return
         if (!out.isPlaying || !into.isPlaying) {
             lockCount = 0
             return
         }
-        val error = phaseError(out, into)
-        if (error.isNaN()) return
+        val raw = phaseError(out, into)
+        if (raw.isNaN()) return
+        var error = raw - phaseTarget
+        val wrap = phasePeriod * mediaRatio
+        if (wrap > 0.0) {
+            if (error > wrap / 2) error -= wrap else if (error < -wrap / 2) error += wrap
+        }
         lockErrors[lockCount++] = error
         if (lockCount < LOCK_SAMPLES) return
         lockCount = 0
@@ -3903,17 +3935,55 @@ class CrossfadeController(
      * so a track counted at half or double time against the other still
      * locks on the shared pulse.
      */
-    private fun phaseError(out: ExoPlayer, into: ExoPlayer): Double {
-        if (!beatAt(outgoingAnalysis, positionMs(out) / 1000.0)) return Double.NaN
+    private fun phaseError(out: ExoPlayer, into: ExoPlayer): Double =
+        phaseErrorAt(positionMs(out) / 1000.0, positionMs(into) / 1000.0)
+
+    /** [phaseError] for the two songs at the given places, in their own seconds. */
+    private fun phaseErrorAt(outSec: Double, inSec: Double): Double {
+        if (!beatAt(outgoingAnalysis, outSec)) return Double.NaN
         val outSince = beatScratch[0]
         val outBeat = beatScratch[1]
-        if (!beatAt(incomingAnalysis, positionMs(into) / 1000.0)) return Double.NaN
+        if (!beatAt(incomingAnalysis, inSec)) return Double.NaN
         val rate = mediaRatio
         val period = minOf(outBeat, beatScratch[1] / rate)
         var diff = (beatScratch[0] / rate - outSince) % period
         if (diff > period / 2) diff -= period else if (diff < -period / 2) diff += period
         if (abs(diff) > period * LOCK_MAX_BEATS) return Double.NaN
+        phasePeriod = period
         return diff * rate
+    }
+
+    /**
+     * One correction, early in a hand-made blend: the incoming song is put where the mix says it is at this moment.
+     *
+     * It is started by a 40 ms tick and takes however long its player takes to sound, so it lands a little before
+     * or after its place, a different amount each time. That was heard as the second song arriving early in one
+     * blend and late in the next. The place it should be at is known exactly (its cue, plus what the blend has
+     * played since at its speed), so three readings are taken once the clocks have settled, the middle one is the
+     * error, and the song is moved by it, once. The beat lock, which works in small steps, takes it from there.
+     */
+    private fun fixStartOffset(out: ExoPlayer, into: ExoPlayer, progress: Float) {
+        if (seekFixed) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < lockQuietUntil || progress >= START_FIX_UNTIL) return
+        if (!out.isPlaying || !into.isPlaying) {
+            startCount = 0
+            return
+        }
+        val sinceStart = positionMs(out) - (fadeEndMs - fadeMs)
+        if (sinceStart < 0.0) return
+        val expected = incomingCueTimeMs + sinceStart * incomingPlaybackRate
+        startSamples[startCount++] = positionMs(into) - expected
+        if (startCount < startSamples.size) return
+        startCount = 0
+        seekFixed = true
+        val error = startSamples.sorted()[1]
+        if (abs(error) < START_FIX_MIN_MS || abs(error) > START_FIX_MAX_MS) return
+        into.seekTo((positionMs(into) - error).roundToLong().coerceAtLeast(0L))
+        inClock.reset()
+        lockQuietUntil = now + LOCK_SETTLE_MS
+        lockCount = 0
+        Log.d(TAG, "start offset corrected by ${error.roundToLong()}ms")
     }
 
     /**
@@ -4323,6 +4393,11 @@ class CrossfadeController(
 
         /** Past this much of the blend the outgoing track is too far gone for its beat to matter. */
         const val LOCK_UNTIL = 0.9f
+
+        /** The incoming song's place is corrected only for an error this big, and only early in the blend. */
+        const val START_FIX_MIN_MS = 20.0
+        const val START_FIX_MAX_MS = 600.0
+        const val START_FIX_UNTIL = 0.5f
 
         /**
          * More than this far apart — in beats of the shared pulse — is two grids

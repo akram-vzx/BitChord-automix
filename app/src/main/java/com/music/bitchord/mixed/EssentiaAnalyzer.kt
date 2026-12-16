@@ -75,12 +75,12 @@ object EssentiaAnalyzer {
         try {
             val seconds = withContext(Dispatchers.IO) { decode(context, Uri.parse(localUri), id, durationHintSec, pcm) }
             if (seconds == null || seconds < 20.0 || id in cancelled) {
-                com.music.bitchord.data.TrackLog.d("BitChordMixed", "essentia: $id not decoded (${seconds ?: "could not open"} s)")
+                logMixed("essentia: $id not decoded (${seconds ?: "could not open"} s)")
                 return null
             }
             val json = runPage(context, id, pcm, seconds)
             if (json == null || !json.optBoolean("ok")) {
-                com.music.bitchord.data.TrackLog.d("BitChordMixed", "essentia: $id gave no beats (${json?.optString("reason") ?: "no answer"})")
+                logMixed("essentia: $id gave no beats (${json?.optString("reason") ?: "no answer"})")
                 return null
             }
             return toAnalysis(id, seconds, json)
@@ -194,7 +194,7 @@ object EssentiaAnalyzer {
 
         @JavascriptInterface
         fun fail(message: String) {
-            com.music.bitchord.data.TrackLog.d("BitChordMixed", "essentia failed for $id: $message")
+            logMixed("essentia failed for $id: $message")
             result.complete(null)
         }
     }
@@ -331,4 +331,10 @@ internal object EssentiaStore {
             fileFor(context, analysis.trackId).writeText(obj.toString())
         }
     }
+}
+
+/** To the app's own log, which Settings can copy, and to logcat, where a tool like LogFox shows it too. */
+internal fun logMixed(message: String) {
+    com.music.bitchord.data.TrackLog.d("BitChordMixed", message)
+    android.util.Log.w("BitChordMixed", message)
 }

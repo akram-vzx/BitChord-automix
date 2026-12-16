@@ -48,7 +48,7 @@ object MixWaveCache {
         overviews[song.videoId]?.let { return it }
         val uri = MixedPlaylists.currentUri(song) ?: return null
         if (durationSec <= 1.0) return null
-        val bins = (durationSec * 3).toInt().coerceIn(64, 1500)
+        val bins = durationSec.toInt().coerceIn(48, 400)
         val bands = withContext(Dispatchers.IO) {
             runCatching { MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, 0.0, durationSec, bins) }.getOrNull()
         } ?: return null
@@ -81,9 +81,7 @@ object MixWaveCache {
             }.getOrNull()
         }?.let { WaveSlice(from, to, it) }
         if (slice == null) {
-            com.music.bitchord.data.TrackLog.d(
-                "BitChordMixed",
-                "no waveform for ${song.videoId}: file $uri, ${"%.1f".format(java.util.Locale.ROOT, from)}-${"%.1f".format(java.util.Locale.ROOT, to)}s of $durationSec",
+            logMixed("no waveform for ${song.videoId}: file $uri, ${"%.1f".format(java.util.Locale.ROOT, from)}-${"%.1f".format(java.util.Locale.ROOT, to)}s of $durationSec",
             )
             return null
         }

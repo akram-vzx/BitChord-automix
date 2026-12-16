@@ -152,7 +152,8 @@ object MixedBuilder {
     /** Keeps a blend inside the outgoing song: it cannot start before 0 or run past the end. */
     fun clamp(mix: ManualMix, durationA: Double): ManualMix {
         val length = mix.lengthSec
-        val start = min(max(0.0, mix.outStartSec), max(0.0, durationA - length))
+        // The window may run past the end of the song going out; at least a second of the song stays inside it.
+        val start = min(max(0.0, mix.outStartSec), max(0.0, durationA - 1.0))
         return if (start == mix.outStartSec) mix else mix.copy(outStartSec = start)
     }
 }

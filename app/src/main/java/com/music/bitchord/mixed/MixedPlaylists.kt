@@ -267,6 +267,17 @@ object MixedPlaylists {
     fun currentUri(song: Song): String? =
         Downloads.verifiedSavedUri(song.videoId) ?: song.localUri?.takeUnless { Downloads.isMissingLocalFile(it) }
 
+    /** The file the downloads hold for [song] cannot be read: it is taken out, and the song is fetched again. */
+    suspend fun redownload(song: Song) {
+        Downloads.delete(appContext, song.videoId)
+        mutate { lists ->
+            lists.map { playlist ->
+                playlist.copy(songs = playlist.songs.map { s -> if (s.videoId == song.videoId) s.copy(localUri = null) else s })
+            }
+        }
+        Downloads.enqueue(appContext, song.copy(localUri = null))
+    }
+
     /** Songs remembered at an address the downloads no longer give are moved to the one they do. */
     fun refreshUris() {
         val stale = _playlists.value.flatMap { it.songs }.distinctBy { it.videoId }.filter { song ->

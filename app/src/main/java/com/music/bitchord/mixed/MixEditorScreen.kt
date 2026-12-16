@@ -49,6 +49,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import com.music.bitchord.playback.smart.MixWaveform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.unit.Velocity
+import com.music.bitchord.ui.components.liquidGlassRim
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawBehind
@@ -414,12 +417,14 @@ fun MixEditorScreen(
     val density = LocalDensity.current
     val headerPx = with(density) { HEADER_HEIGHT.toPx() }
     var folded by remember { mutableStateOf(0f) }
-    val foldConnection = remember(headerPx) {
+    // Two headers fold, so a finger's travel is shared between them: one header's height each way would move the page twice as far.
+    val foldRange = headerPx * 2f
+    val foldConnection = remember(foldRange) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.y < 0f && folded < 1f) {
-                    val next = (folded - available.y / headerPx).coerceAtMost(1f)
-                    val used = -(next - folded) * headerPx
+                    val next = (folded - available.y / foldRange).coerceAtMost(1f)
+                    val used = -(next - folded) * foldRange
                     folded = next
                     return Offset(0f, used)
                 }
@@ -428,12 +433,30 @@ fun MixEditorScreen(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (available.y > 0f && folded > 0f) {
-                    val next = (folded - available.y / headerPx).coerceAtLeast(0f)
-                    val used = (folded - next) * headerPx
+                    val next = (folded - available.y / foldRange).coerceAtLeast(0f)
+                    val used = (folded - next) * foldRange
                     folded = next
                     return Offset(0f, used)
                 }
                 return Offset.Zero
+            }
+
+            // Let go half way and the headers do not stay half way: they settle open or shut, the way a switch does.
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (folded > 0f && folded < 1f) {
+                    val target = when {
+                        available.y < -400f -> 1f
+                        available.y > 400f -> 0f
+                        folded >= 0.5f -> 1f
+                        else -> 0f
+                    }
+                    androidx.compose.animation.core.animate(
+                        initialValue = folded,
+                        targetValue = target,
+                        animationSpec = androidx.compose.animation.core.tween(180),
+                    ) { value, _ -> folded = value }
+                }
+                return Velocity.Zero
             }
         }
     }
@@ -444,13 +467,12 @@ fun MixEditorScreen(
         animationSpec = androidx.compose.animation.core.tween(180, delayMillis = if (draggingWave) 0 else 700),
         label = "strip",
     )
-    val overviewA by produceState<MixWaveform.Bands?>(null, from.videoId, durationA) {
-        delay(500)
-        value = MixWaveCache.overview(context, from, durationA)
+    val wavesReady = waveA != null && waveB != null
+    val overviewA by produceState<MixWaveform.Bands?>(null, from.videoId, durationA, wavesReady) {
+        if (wavesReady) value = MixWaveCache.overview(context, from, durationA)
     }
-    val overviewB by produceState<MixWaveform.Bands?>(null, to.videoId, durationB) {
-        delay(900)
-        value = MixWaveCache.overview(context, to, durationB)
+    val overviewB by produceState<MixWaveform.Bands?>(null, to.videoId, durationB, wavesReady) {
+        if (wavesReady) value = MixWaveCache.overview(context, to, durationB)
     }
 
     Column(
@@ -469,8 +491,8 @@ fun MixEditorScreen(
                 onClick = { if (dirty) discard = true else onClose() },
             )
             Spacer(Modifier.weight(1f))
-            GlassCircle(
-                size = 48.dp,
+            LiquidCircleButton(
+                size = 50.dp,
                 onClick = {
                     nudgeIncoming = !nudgeIncoming
                     blinkKey++
@@ -544,13 +566,16 @@ fun MixEditorScreen(
             return@Column
         }
 
+        // ---- everything below the graph scrolls ----------------------------------------
+        Box(Modifier.weight(1f).nestedScroll(foldConnection)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         // ---- the graph ------------------------------------------------------------
         HeaderSlot(fold = { folded }) {
             Box {
-                MixSongHeader(from, analysisA, durationA, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
+                MixSongHeader(from, analysisA, durationA, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.offset(y = 10.dp).align(Alignment.Center))
                 MixOverviewStrip(
                     overviewA, durationA, current.outStartSec, current.outStartSec + current.lengthSec, dimFirstQuarter = true,
-                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.offset(y = 10.dp).align(Alignment.Center),
                 )
             }
         }
@@ -579,10 +604,10 @@ fun MixEditorScreen(
                 }
                 if (nudgeIncoming) {
                     val moved = current.inCueSec - direction * step * current.incomingRate
-                    change(current.copy(inCueSec = moved.coerceIn(0.0, max(0.0, durationB - current.lengthSec * current.incomingRate - 1.0))))
+                    change(current.copy(inCueSec = moved.coerceIn(1.0 - current.lengthSec * current.incomingRate, max(0.0, durationB - current.lengthSec * current.incomingRate - 1.0))))
                 } else {
                     val moved = current.outStartSec - direction * step
-                    change(current.copy(outStartSec = moved.coerceIn(0.0, max(0.0, durationA - current.lengthSec))))
+                    change(current.copy(outStartSec = moved.coerceIn(0.0, max(0.0, durationA - 1.0))))
                 }
             },
             onChange = { change(it) },
@@ -602,17 +627,14 @@ fun MixEditorScreen(
         )
         HeaderSlot(fold = { folded }) {
             Box {
-                MixSongHeader(to, analysisB, durationB, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.align(Alignment.Center))
+                MixSongHeader(to, analysisB, durationB, Modifier.graphicsLayer { alpha = 1f - stripAlpha }.offset(y = (-10).dp).align(Alignment.Center))
                 MixOverviewStrip(
                     overviewB, durationB, current.inCueSec, current.inCueSec + current.lengthSec * current.incomingRate, dimFirstQuarter = false,
-                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.align(Alignment.Center),
+                    modifier = Modifier.graphicsLayer { alpha = stripAlpha }.offset(y = (-10).dp).align(Alignment.Center),
                 )
             }
         }
 
-        // ---- everything below the graph scrolls ----------------------------------------
-        Box(Modifier.weight(1f).nestedScroll(foldConnection)) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             val tool = customTool
             if (tool != null && editingLane != null) {
                 LaneEditorBar(
@@ -685,7 +707,7 @@ fun MixEditorScreen(
                         change(current.copy(barMagnet = on, beatMagnet = if (on) false else current.beatMagnet, tempoMatch = current.tempoMatch || on))
                     },
                 )
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 8).dp))
             }
             }
             // Until the waveforms are drawn there is nothing to edit.
@@ -960,7 +982,7 @@ private fun MixGraph(
                         if (deck == 0) {
                             rawOut -= amount.x / g.pxPerSec
                             val snapped = gridA?.let { snapTime(it, rawOut, m.beatMagnet, m.barMagnet) } ?: rawOut
-                            val clamped = snapped.coerceIn(0.0, max(0.0, durationA - m.lengthSec))
+                            val clamped = snapped.coerceIn(0.0, max(0.0, durationA - 1.0))
                             if (clamped != m.outStartSec) {
                                 if (clamped != lastSnapped && snapped != rawOut) onSnapNow()
                                 lastSnapped = clamped
@@ -969,7 +991,7 @@ private fun MixGraph(
                         } else {
                             rawIn -= amount.x / g.pxPerSec * m.incomingRate
                             val snapped = gridB?.let { snapTime(it, rawIn, m.beatMagnet, m.barMagnet) } ?: rawIn
-                            val clamped = snapped.coerceIn(0.0, max(0.0, durationB - m.lengthSec * m.incomingRate - 1.0))
+                            val clamped = snapped.coerceIn(1.0 - m.lengthSec * m.incomingRate, max(0.0, durationB - m.lengthSec * m.incomingRate - 1.0))
                             if (clamped != m.inCueSec) {
                                 if (clamped != lastSnapped && snapped != rawIn) onSnapNow()
                                 lastSnapped = clamped
@@ -985,11 +1007,17 @@ private fun MixGraph(
             drawGraph(geometry, mix, gridA, gridB, waveA, waveB, colorsA, colorsB, editingLane)
             val blinking = blink()
             if (blinking > 0.01f) {
-                drawRect(
-                    (if (nudgeIncoming) GREEN else UP_BLUE).copy(alpha = 0.30f * blinking),
-                    topLeft = Offset(geometry.left, if (nudgeIncoming) geometry.bottomDeckTop else geometry.topDeckTop),
-                    size = Size(geometry.right - geometry.left, geometry.deckHeight),
+                val corner = CornerRadius(18.dp.toPx())
+                val deckTop = if (nudgeIncoming) geometry.bottomDeckTop else geometry.topDeckTop
+                // The outer corners only: the top ones of the upper song, the bottom ones of the lower.
+                val flash = RoundRect(
+                    left = geometry.left, top = deckTop, right = geometry.right, bottom = deckTop + geometry.deckHeight,
+                    topLeftCornerRadius = if (nudgeIncoming) CornerRadius.Zero else corner,
+                    topRightCornerRadius = if (nudgeIncoming) CornerRadius.Zero else corner,
+                    bottomLeftCornerRadius = if (nudgeIncoming) corner else CornerRadius.Zero,
+                    bottomRightCornerRadius = if (nudgeIncoming) corner else CornerRadius.Zero,
                 )
+                drawPath(Path().apply { addRoundRect(flash) }, (if (nudgeIncoming) GREEN else UP_BLUE).copy(alpha = 0.30f * blinking))
             }
             if (loading) drawRect(Color.Black.copy(alpha = 0.55f))
         }
@@ -1544,5 +1572,20 @@ private fun HeaderSlot(fold: () -> Float, content: @Composable () -> Unit) {
             }
             .clipToBounds()
             .graphicsLayer { alpha = 1f - fold() },
+    ) { content() }
+}
+
+/** A round button in the page's liquid glass, as the round buttons beside it are drawn. */
+@Composable
+private fun LiquidCircleButton(size: Dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.07f), CircleShape)
+            .liquidGlassRim(CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) { content() }
 }

@@ -79,6 +79,38 @@ object MixedPlayback {
     fun isActiveSong(mediaId: String): Boolean =
         active?.let { MixedPlaylists.get(it) }?.songs?.any { it.videoId == mediaId } == true
 
+    /** A mix as the engine plays it: the part of the window both songs are really in, with the lines cut to match. */
+    class Fitted(val mix: ManualMix, val start: Double, val length: Double, val cue: Double)
+
+    /**
+     * The editor lets a song be dragged past the end of its own limit: the song going out may end inside the
+     * blend, and the song coming in may start after the blend has begun. The empty part counts as part of the
+     * song, as silence. For the engine that means the blend is only as long as the two songs overlap, and the
+     * lines are cut to that stretch so what is played is what was drawn, rather than squeezed into it.
+     */
+    fun fit(mix: ManualMix, outgoingDurationSec: Double): Fitted {
+        val start0 = mix.outStartSec.coerceIn(0.0, max(0.0, outgoingDurationSec - 1.0))
+        val full = mix.lengthSec
+        val last = min(full, max(0.5, outgoingDurationSec - start0))
+        val rate = if (mix.tempoMatch) mix.incomingRate.coerceIn(0.5, 2.0) else 1.0
+        val delay = if (mix.inCueSec < 0.0) min(full * 0.95, -mix.inCueSec / rate) else 0.0
+        val cue = max(0.0, mix.inCueSec)
+        // A loop counts in beats from the start of the blend, which this would move: left as it is.
+        if (full <= 0.0 || mix.loopBeats > 0 || (delay <= 1e-6 && last >= full - 1e-6)) {
+            return Fitted(mix, start0, last, cue)
+        }
+        val from = delay / full
+        val to = last / full
+        fun cut(curve: Curve): Curve = Curve.sampled(64) { curve.at((from + it * (to - from)).toFloat()) }
+        val cutMix = mix.copy(
+            volumeOut = cut(mix.volumeOut), volumeIn = cut(mix.volumeIn),
+            bassOut = cut(mix.bassOut), bassIn = cut(mix.bassIn),
+            filterOut = cut(mix.filterOut), filterIn = cut(mix.filterIn),
+            echoOut = cut(mix.echoOut),
+        )
+        return Fitted(cutMix, start0 + delay, max(0.5, last - delay), cue)
+    }
+
     /**
      * The engine's plan for [mix]. The times are the listener's, so the plan is
      * trusted as it stands apart from being kept inside the two songs.
@@ -89,13 +121,14 @@ object MixedPlayback {
         incoming: TrackAnalysis,
         outgoingDurationSec: Double,
         outgoingRate: Double = 1.0,
+        fitted: Fitted? = null,
     ): TransitionPlan {
-        val start = mix.outStartSec.coerceIn(0.0, max(0.0, outgoingDurationSec - 1.0))
-        val length = min(mix.lengthSec, max(0.5, outgoingDurationSec - start))
+        val start = fitted?.start ?: mix.outStartSec.coerceIn(0.0, max(0.0, outgoingDurationSec - 1.0))
+        val length = fitted?.length ?: min(mix.lengthSec, max(0.5, outgoingDurationSec - start))
         val tempo = MixTempo.match(outgoing.bpm * outgoingRate, incoming.bpm, enabled = mix.tempoMatch)
         // [ManualMix.incomingRate] is relative to the outgoing song, which is itself played at [outgoingRate].
         val rate = if (mix.tempoMatch) mix.incomingRate.coerceIn(0.5, 2.0) else 1.0
-        val cue = max(0.0, mix.inCueSec)
+        val cue = fitted?.cue ?: max(0.0, mix.inCueSec)
         val echoSeconds = if (mix.hasEcho) min(mix.echoBeats * mix.beatSec, MAX_ECHO_SECONDS) else 0.0
         val echoFits = echoSeconds > 0.0 && outgoingDurationSec - (start + length) >= echoSeconds * ECHO_REPEATS
         return TransitionPlan(
