@@ -1,6 +1,12 @@
 package com.music.bitchord.mixed
 
 import android.annotation.SuppressLint
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
+import android.os.SystemClock
 import android.content.Context
 import android.net.Uri
 import android.webkit.JavascriptInterface
@@ -49,6 +55,15 @@ object EssentiaAnalyzer {
     private const val HOST = "essentia.local"
     private const val TIMEOUT_MS = 25 * 60_000L
 
+    /** No chunk of audio for this long: the decoder is stuck on the file, and the song is given up. */
+    private const val DECODE_STALL_MS = 20_000L
+
+    /** Nothing heard from the page for this long: it is stuck, and the song is given up. */
+    private const val PAGE_STALL_MS = 90_000L
+
+    /** Where the decoding runs. A decoder stuck inside the platform cannot be interrupted, so it is left behind, on its own scope, not waited for. */
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _progress = MutableStateFlow<Map<String, Float>>(emptyMap())
 
     /** How far along each song being measured is, 0..1, by song id. */
@@ -72,13 +87,34 @@ object EssentiaAnalyzer {
         cancelled.remove(id)
         report(id, 0f)
         val pcm = File(context.cacheDir, "essentia_${id.hashCode()}.f32")
+        val giveUp = AtomicBoolean(false)
+        val signal = AtomicLong(SystemClock.elapsedRealtime())
         try {
-            val seconds = withContext(Dispatchers.IO) { decode(context, Uri.parse(localUri), id, durationHintSec, pcm) }
-            if (seconds == null || seconds < 20.0 || id in cancelled) {
-                logMixed("essentia: $id not decoded (${seconds ?: "could not open"} s)")
+            logMixed("essentia: $id decoding")
+            val decoding = workScope.async { decode(context, Uri.parse(localUri), id, durationHintSec, pcm, giveUp, signal) }
+            var seconds: Double? = null
+            var decoded = false
+            while (true) {
+                if (decoding.isCompleted) {
+                    seconds = runCatching { decoding.await() }.getOrNull()
+                    decoded = true
+                    break
+                }
+                if (id in cancelled) break
+                if (SystemClock.elapsedRealtime() - signal.get() > DECODE_STALL_MS) {
+                    logMixed("essentia: $id decoder gave nothing for ${DECODE_STALL_MS / 1000} s; given up")
+                    break
+                }
+                delay(200)
+            }
+            if (!decoded) giveUp.set(true)
+            if (!decoded || seconds == null || seconds < 20.0 || id in cancelled) {
+                logMixed("essentia: $id not decoded (${if (decoded) seconds ?: "could not open" else "stalled or stopped"})")
                 return null
             }
-            val json = runPage(context, id, pcm, seconds)
+            logMixed("essentia: $id decoded ${"%.1f".format(java.util.Locale.ROOT, seconds)} s, measuring")
+            signal.set(SystemClock.elapsedRealtime())
+            val json = runPage(context, id, pcm, seconds, signal)
             if (json == null || !json.optBoolean("ok")) {
                 logMixed("essentia: $id gave no beats (${json?.optString("reason") ?: "no answer"})")
                 return null
@@ -94,7 +130,7 @@ object EssentiaAnalyzer {
     // ---- decoding -------------------------------------------------------------------------------
 
     /** Writes the song as float32 mono at 44.1 kHz and returns its length in seconds; null when it cannot be read. */
-    private fun decode(context: Context, uri: Uri, id: String, durationHintSec: Double, into: File): Double? {
+    private fun decode(context: Context, uri: Uri, id: String, durationHintSec: Double, into: File, giveUp: AtomicBoolean, signal: AtomicLong): Double? {
         val source = LocalAudioSource.open(context.contentResolver, uri) ?: return null
         var written = 0L
         try {
@@ -106,7 +142,7 @@ object EssentiaAnalyzer {
                 val step: () -> Double = { if (inRate > 0) inRate.toDouble() / RATE else 1.0 }
                 val end = if (durationHintSec > 1.0) durationHintSec + 2.0 else 3 * 3600.0
                 val result = AudioDecoder.streamRegion(
-                    source, 0.0, end, { id in cancelled },
+                    source, 0.0, end, { id in cancelled || giveUp.get() },
                 ) { samples, atSeconds, sampleRate ->
                     if (inRate == 0) inRate = sampleRate
                     val ratio = step()
@@ -129,6 +165,7 @@ object EssentiaAnalyzer {
                     bytes.asFloatBuffer().put(converted)
                     out.write(bytes.array())
                     written += converted.size
+                    signal.set(SystemClock.elapsedRealtime())
                     if (durationHintSec > 1.0) report(id, (atSeconds / durationHintSec).toFloat() * 0.25f)
                 }
                 if (result == null) return null
@@ -142,7 +179,7 @@ object EssentiaAnalyzer {
     // ---- the page -------------------------------------------------------------------------------
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun runPage(context: Context, id: String, pcm: File, seconds: Double): JSONObject? {
+    private suspend fun runPage(context: Context, id: String, pcm: File, seconds: Double, signal: AtomicLong): JSONObject? {
         val result = CompletableDeferred<String?>()
         val chunks = max(1, ceil((seconds - (CHUNK_SEC - HOP_SEC)) / HOP_SEC).toInt())
         val job = JSONObject()
@@ -154,7 +191,7 @@ object EssentiaAnalyzer {
             web.settings.javaScriptEnabled = true
             web.settings.allowFileAccess = false
             web.settings.allowContentAccess = false
-            web.addJavascriptInterface(Bridge(id, result), "AndroidEssentia")
+            web.addJavascriptInterface(Bridge(id, result, signal), "AndroidEssentia")
             web.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? =
                     serve(context, request.url, pcm)
@@ -171,6 +208,10 @@ object EssentiaAnalyzer {
             while (waited < TIMEOUT_MS) {
                 if (result.isCompleted) { raw = result.await(); break }
                 if (id in cancelled) break
+                if (SystemClock.elapsedRealtime() - signal.get() > PAGE_STALL_MS) {
+                    logMixed("essentia: $id page silent for ${PAGE_STALL_MS / 1000} s; given up")
+                    break
+                }
                 delay(250)
                 waited += 250
             }
@@ -181,9 +222,10 @@ object EssentiaAnalyzer {
     }
 
     /** What the page calls. Public on the JVM side, which the WebView's reflection needs. */
-    internal class Bridge(private val id: String, private val result: CompletableDeferred<String?>) {
+    internal class Bridge(private val id: String, private val result: CompletableDeferred<String?>, private val signal: AtomicLong) {
         @JavascriptInterface
         fun progress(fraction: Double) {
+            signal.set(SystemClock.elapsedRealtime())
             EssentiaAnalyzer.report(id, 0.25f + fraction.toFloat() * 0.75f)
         }
 
@@ -318,6 +360,20 @@ internal object EssentiaStore {
 
     fun delete(context: Context, id: String) {
         runCatching { fileFor(context, id).delete() }
+    }
+
+    private fun markerFor(context: Context, id: String): File = File(fileFor(context, id).path + ".fresh")
+
+    /** The song was removed: if it comes back it is measured again, and the old Automix measurement of it is not taken up. */
+    fun requireFresh(context: Context, id: String) {
+        runCatching { markerFor(context, id).writeText("1") }
+    }
+
+    fun mustBeFresh(context: Context, id: String): Boolean = markerFor(context, id).exists()
+
+    /** A new measurement by essentia stands for it: the mark is no longer needed. */
+    fun clearFresh(context: Context, id: String) {
+        runCatching { markerFor(context, id).delete() }
     }
 
     fun save(context: Context, analysis: TrackAnalysis) {

@@ -48,6 +48,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import com.music.bitchord.playback.smart.MixWaveform
+import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.ui.components.LocalLiquidGlassEnabled
+import com.music.bitchord.ui.components.artworkPageSurface
+import com.music.bitchord.ui.components.glassContentColor
+import com.music.bitchord.ui.components.isGlassSupported
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.unit.Velocity
@@ -487,14 +492,12 @@ fun MixEditorScreen(
         // ---- top bar: the page's own round button and pill, so a glass setting changes them with the rest -----------
         MixedTopChrome(hazeState) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Close",
-                onClick = { if (dirty) discard = true else onClose() },
-            )
+            GlassTopButton(hazeState = hazeState, onClick = { if (dirty) discard = true else onClose() }) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = topControlColor())
+            }
             Spacer(Modifier.weight(1f))
-            LiquidCircleButton(
-                size = 50.dp,
+            GlassTopButton(
+                hazeState = hazeState,
                 onClick = {
                     nudgeIncoming = !nudgeIncoming
                     blinkKey++
@@ -509,11 +512,9 @@ fun MixEditorScreen(
             }
             Spacer(Modifier.width(10.dp))
             Box {
-                CircleIconButton(
-                    icon = Icons.Rounded.MoreHoriz,
-                    contentDescription = "More",
-                    onClick = { moreMenu = true },
-                )
+                GlassTopButton(hazeState = hazeState, onClick = { moreMenu = true }) {
+                    Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = topControlColor())
+                }
                 DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                     NudgeStep.values().forEach { step ->
                         DropdownMenuItem(
@@ -541,8 +542,8 @@ fun MixEditorScreen(
                 }
             }
             Spacer(Modifier.width(10.dp))
-            ActionPill(
-                icon = Icons.Rounded.Check,
+            GlassTopPill(
+                hazeState = hazeState,
                 label = "Save mix",
                 onClick = {
                     mix?.let {
@@ -550,7 +551,6 @@ fun MixEditorScreen(
                         onClose()
                     }
                 },
-                filled = false,
             )
         }
         }
@@ -1590,4 +1590,34 @@ private fun LiquidCircleButton(size: Dp, onClick: () -> Unit, content: @Composab
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
+}
+
+/** What a control on the page's floating glass is drawn in: the glass's own colour, or the theme's when the glass is off. */
+@Composable
+private fun topControlColor(): Color {
+    val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    return if (LocalLiquidGlassEnabled.current && isGlassSupported() && !reduceDynamicBlur) glassContentColor() else MaterialTheme.colorScheme.onSurface
+}
+
+/** A round button on the same surface as the app's top bar buttons: the blur, the lens and the hairline. */
+@Composable
+private fun GlassTopButton(hazeState: HazeState, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Box(
+        Modifier.size(50.dp).then(artworkPageSurface(CircleShape, hazeState)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** The same surface as a pill, with a check and a word. */
+@Composable
+private fun GlassTopPill(hazeState: HazeState, label: String, onClick: () -> Unit) {
+    val color = topControlColor()
+    Row(
+        Modifier.height(50.dp).then(artworkPageSurface(CircleShape, hazeState)).clickable(onClick = onClick).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Rounded.Check, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+        Text(label, fontSize = 17.sp, color = color)
+    }
 }

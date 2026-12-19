@@ -117,7 +117,9 @@ object MixedPlaylists {
         MixedAnalysis.enqueue(prepared.filter { it.localUri != null })
     }
 
-    fun removeSong(id: String, index: Int) = update(id) { playlist ->
+    fun removeSong(id: String, index: Int) {
+        val removed = get(id)?.songs?.getOrNull(index)?.videoId
+        update(id) { playlist ->
         if (index !in playlist.songs.indices) playlist
         else {
             val gone = playlist.songs[index].videoId
@@ -130,6 +132,9 @@ object MixedPlaylists {
             )
             pruned(trimmed)
         }
+        }
+        // In no other mixed playlist: what is kept of the song goes with it, and it is measured afresh if it returns.
+        if (removed != null && _playlists.value.none { p -> p.songs.any { it.videoId == removed } }) MixedAnalysis.forget(removed)
     }
 
     /** Moves one song. Any join that no longer connects two neighbours is dropped with it. */

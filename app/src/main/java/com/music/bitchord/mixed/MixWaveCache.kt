@@ -5,6 +5,10 @@ import android.net.Uri
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.playback.smart.MixWaveform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -43,14 +47,25 @@ object MixWaveCache {
 
     private val overviews = ConcurrentHashMap<String, MixWaveform.Bands>()
 
+    private const val SLICE_TIMEOUT_MS = 45_000L
+    private const val OVERVIEW_TIMEOUT_MS = 90_000L
+
+    /** Where decoding for a waveform runs, so a file that hangs the decoder costs the wait and no more: the stuck work is left behind. */
+    private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun <T : Any> guarded(timeoutMs: Long, block: () -> T?): T? {
+        val work = decodeScope.async { runCatching { block() }.getOrNull() }
+        return withTimeoutOrNull(timeoutMs) { work.await() }
+    }
+
     /** The whole song at a few bins a second: enough to see where the blend sits in it, cheap to keep. */
     suspend fun overview(context: Context, song: Song, durationSec: Double): MixWaveform.Bands? {
         overviews[song.videoId]?.let { return it }
         val uri = MixedPlaylists.currentUri(song) ?: return null
         if (durationSec <= 1.0) return null
         val bins = durationSec.toInt().coerceIn(48, 400)
-        val bands = withContext(Dispatchers.IO) {
-            runCatching { MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, 0.0, durationSec, bins) }.getOrNull()
+        val bands = guarded(OVERVIEW_TIMEOUT_MS) {
+            MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, 0.0, durationSec, bins)
         } ?: return null
         overviews[song.videoId] = bands
         return bands
@@ -75,10 +90,8 @@ object MixWaveCache {
         val key = keyFor(song, needFrom, needTo)
         slices[key]?.let { touch(key); return it }
         val bins = ((to - from) * BINS_PER_SECOND).toInt().coerceAtLeast(64)
-        val slice: WaveSlice? = withContext(Dispatchers.IO) {
-            runCatching {
-                MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, from, to, bins)
-            }.getOrNull()
+        val slice: WaveSlice? = guarded(SLICE_TIMEOUT_MS) {
+            MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, from, to, bins)
         }?.let { WaveSlice(from, to, it) }
         if (slice == null) {
             logMixed("no waveform for ${song.videoId}: file $uri, ${"%.1f".format(java.util.Locale.ROOT, from)}-${"%.1f".format(java.util.Locale.ROOT, to)}s of $durationSec",

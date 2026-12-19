@@ -4177,8 +4177,14 @@ class CrossfadeController(
     }
 
     /** See [onBlendHeadroom]. */
-    private fun headroomFor(incomingGain: Float, outgoingGain: Float): Float =
-        crossfadeHeadroom(incomingGain, outgoingGain)
+    private fun headroomFor(incomingGain: Float, outgoingGain: Float): Float {
+        if (render.manual == null) return crossfadeHeadroom(incomingGain, outgoingGain)
+        // A hand-made blend sets its own levels, and two songs at full volume are meant to sound as loud as they are:
+        // Automix's trim (1 over the square root of the sum, 3 dB with both at full) was heard as the sound dipping
+        // while the two played together. Only a light trim is kept, against the sum clipping.
+        val sum = (incomingGain + outgoingGain).coerceAtLeast(1f)
+        return (1.0 / Math.pow(sum.toDouble(), MANUAL_HEADROOM_EXPONENT)).toFloat()
+    }
 
     // There is deliberately no second, equal-gain pair here any more. It existed
     // for the handoff of a track from one player to the other, where the two
@@ -4320,6 +4326,9 @@ class CrossfadeController(
          */
         const val BASS_SWAP_HZ = 200.0
         const val MANUAL_BASS_CUT_HZ = 450.0
+
+        /** How much of two full-volume songs' sum a hand-made blend gives back: 0.2 is a trim of about 1.2 dB, Automix's is 0.5 (3 dB). */
+        const val MANUAL_HEADROOM_EXPONENT = 0.2
 
         /** How much of the fade the low end takes to change hands. */
         const val BASS_SWAP_WIDTH = 0.10

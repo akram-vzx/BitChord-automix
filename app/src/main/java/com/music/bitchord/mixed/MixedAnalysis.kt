@@ -94,6 +94,7 @@ object MixedAnalysis {
         gaveUp.remove(videoId)
         forced.remove(videoId)
         EssentiaStore.delete(appContext, videoId)
+        EssentiaStore.requireFresh(appContext, videoId)
     }
 
     fun clearUnreadable() {
@@ -135,7 +136,8 @@ object MixedAnalysis {
         var changed = false
         songs.forEach { song ->
             if (memory.containsKey(song.videoId)) return@forEach
-            val stored = EssentiaStore.load(appContext, song.videoId) ?: runCatching { store.load(song.videoId) }.getOrNull()
+            val stored = EssentiaStore.load(appContext, song.videoId)
+                ?: if (EssentiaStore.mustBeFresh(appContext, song.videoId)) null else runCatching { store.load(song.videoId) }.getOrNull()
             if (stored != null && stored.isUsable) {
                 memory[song.videoId] = stored
                 changed = true
@@ -244,6 +246,7 @@ object MixedAnalysis {
         }
         if (result != null && result.isUsable) {
             EssentiaStore.save(appContext, result)
+            EssentiaStore.clearFresh(appContext, id)
             memory[id] = result
             gaveUp.remove(id)
             _revision.value = _revision.value + 1
