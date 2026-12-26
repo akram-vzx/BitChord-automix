@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
+import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.settings.AutomixPerformanceMode
@@ -60,48 +61,25 @@ data class SongTempo(val bpm: Double, val key: CamelotKey?, val keyName: String)
 /**
  * Measures the songs of mixed playlists, patiently, and remembers the answers.
  *
- * The measuring itself is the existing [com.music.bitchord.playback.smart.TrackAnalyzer],
- * which already stores each result on disk by song id — so a song moved to
- * another place in a playlist, removed and re-added, or put in a second
- * playlist is never measured twice. This object only decides the *order* and
- * the *effort*, and keeps a memory copy so a row can be drawn without touching
- * the disk.
+ * The measuring is Automix's own [com.music.bitchord.playback.smart.TrackAnalyzer]:
+ * the same beat and vocal models, the same analysis the player plans with, stored
+ * on disk by song id. A song is only asked for when it has a neighbour to be
+ * mixed with — [MixedBuilds] decides which — so this object only sees to the
+ * *order*, the *effort* and how far along the current one is, and keeps a memory
+ * copy so a row can be drawn without touching the disk.
  */
 object MixedAnalysis {
     private lateinit var appContext: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val store by lazy { AnalysisStore { appContext.filesDir } }
     private val memory = ConcurrentHashMap<String, TrackAnalysis>()
-    private val gaveUp = ConcurrentHashMap.newKeySet<String>()
 
-    /** Songs to be measured again even though they have measurements: the listener asked for it. */
-    private val forced = ConcurrentHashMap.newKeySet<String>()
+    /** Songs Automix could make nothing of. Not tried again until the listener asks. */
+    private val gaveUp = ConcurrentHashMap.newKeySet<String>()
 
     /** The song being measured right now, if any. */
     @Volatile private var current: String? = null
 
-    /** Songs whose measuring was stopped to make way for another one: they go back to the queue, not to "gave up". */
-    private val bumped = ConcurrentHashMap.newKeySet<String>()
-
-    private val _unreadable = MutableStateFlow<Song?>(null)
-
-    /** A song the listener asked to have measured and whose file could not be read: they are asked whether to fetch it again. */
-    val unreadable: StateFlow<Song?> = _unreadable.asStateFlow()
-
-    /** Forgets what is known of [videoId]: its measurement, in memory and on disk, and any waiting for it. */
-    fun forget(videoId: String) {
-        memory.remove(videoId)
-        gaveUp.remove(videoId)
-        forced.remove(videoId)
-        EssentiaStore.delete(appContext, videoId)
-        EssentiaStore.requireFresh(appContext, videoId)
-    }
-
-    fun clearUnreadable() {
-        _unreadable.value = null
-    }
-
-    /** Songs the listener cancelled: stopping them is not a failure to report. */
+    /** Songs whose measuring nobody wants any more. */
     private val userStopped = ConcurrentHashMap.newKeySet<String>()
 
     private val lock = Any()
@@ -118,10 +96,18 @@ object MixedAnalysis {
     /** Song ids being measured or waiting to be. */
     val working: StateFlow<Set<String>> = _working.asStateFlow()
 
+    private val _progress = MutableStateFlow<Map<String, Float>>(emptyMap())
+
+    /** How far the song being measured has got, 0..1, by its id. */
+    val progress: StateFlow<Map<String, Float>> = _progress.asStateFlow()
+
     fun init(context: Context) {
         if (this::appContext.isInitialized) return
         appContext = context.applicationContext
     }
+
+    /** True while Automix measures nothing at all: a listening party, or karaoke. */
+    fun paused(): Boolean = AppSettings.karaokeEnabled.value || ListenTogether.state.value.inParty
 
     /** From memory only — never the disk — so it is safe to call while drawing. */
     fun analysisOf(videoId: String): TrackAnalysis? = memory[videoId]?.takeIf { it.isUsable }
@@ -131,13 +117,25 @@ object MixedAnalysis {
         return SongTempo(analysis.bpm, Camelot.parse(analysis.key), analysis.key)
     }
 
+    /** True when Automix looked at [videoId] and could make nothing of it. */
+    fun failed(videoId: String): Boolean = videoId in gaveUp
+
+    /** Forgets what this object holds of [videoId] and stops any measuring of it. */
+    fun forget(videoId: String) {
+        cancel(videoId)
+        memory.remove(videoId)
+        gaveUp.remove(videoId)
+    }
+
     /** Reads whatever is already stored for [songs] into memory. Call off the main thread. */
     suspend fun warm(songs: List<Song>) = withContext(Dispatchers.IO) {
+        val unknown = songs.filter { !memory.containsKey(it.videoId) }
+        if (unknown.isEmpty() || !this@MixedAnalysis::appContext.isInitialized) return@withContext
+        // A store of its own each time: it remembers what was missing, and the analyzer may have written it since.
+        val store = AnalysisStore { appContext.filesDir }
         var changed = false
-        songs.forEach { song ->
-            if (memory.containsKey(song.videoId)) return@forEach
-            val stored = EssentiaStore.load(appContext, song.videoId)
-                ?: if (EssentiaStore.mustBeFresh(appContext, song.videoId)) null else runCatching { store.load(song.videoId) }.getOrNull()
+        unknown.forEach { song ->
+            val stored = runCatching { store.load(song.videoId) }.getOrNull()
             if (stored != null && stored.isUsable) {
                 memory[song.videoId] = stored
                 changed = true
@@ -146,42 +144,60 @@ object MixedAnalysis {
         if (changed) _revision.value = _revision.value + 1
     }
 
-    /** True when [videoId] has usable measurements, in memory or stored. Off the main thread. */
-    suspend fun isMeasured(song: Song): Boolean {
-        if (memory[song.videoId]?.isUsable == true) return true
-        warm(listOf(song))
-        return memory[song.videoId]?.isUsable == true
-    }
-
     /** Queues [songs] behind whatever is already waiting. Songs not on the device yet are ignored. */
     fun enqueue(songs: List<Song>) {
         add(songs, atFront = false)
     }
 
     /**
-     * Moves [songs] to the head of the line — the editor or the player needs
+     * Moves [songs] to the head of the line — the editor or the listener wants
      * them now — and asks for them again if they had been given up on.
      */
     fun prioritise(songs: List<Song>) {
-        songs.forEach { gaveUp.remove(it.videoId) }
+        songs.forEach { song ->
+            if (gaveUp.remove(song.videoId)) MixedAnalyzer.get(appContext).forgetFailure(song.videoId)
+        }
         add(songs, atFront = true)
     }
 
     private fun add(songs: List<Song>, atFront: Boolean) {
         if (!this::appContext.isInitialized) return
-        val wanted = songs.filter { it.localUri != null && (it.videoId in forced || memory[it.videoId]?.isUsable != true) }
+        val wanted = songs.filter {
+            it.localUri != null && memory[it.videoId]?.isUsable != true && it.videoId !in gaveUp
+        }
         if (wanted.isEmpty()) return
         synchronized(lock) {
+            wanted.forEach { userStopped.remove(it.videoId) }
+            val running = current
+            val fresh = wanted.filter { it.videoId != running }
             if (atFront) {
                 val rest = LinkedHashMap(queue)
                 queue.clear()
-                wanted.forEach { queue[it.videoId] = it }
+                fresh.forEach { queue[it.videoId] = it }
                 rest.forEach { (id, song) -> if (id !in queue) queue[id] = song }
             } else {
-                wanted.forEach { if (it.videoId !in queue) queue[it.videoId] = it }
+                fresh.forEach { if (it.videoId !in queue) queue[it.videoId] = it }
             }
-            _working.value = _working.value + wanted.map { it.videoId }
-            if (worker?.isActive != true) worker = scope.launch { drain() }
+            val before = _working.value
+            _working.value = before + wanted.map { it.videoId }
+            if (queue.isNotEmpty() && worker?.isActive != true) worker = scope.launch { drain() }
+        }
+    }
+
+    /** Stops measuring everything that is not in [wanted]. */
+    fun retain(wanted: Set<String>) {
+        (_working.value - wanted).forEach(::cancel)
+    }
+
+    /** Stops the measuring of [videoId], waiting or running. */
+    fun cancel(videoId: String) {
+        synchronized(lock) {
+            queue.remove(videoId)
+            if (current == videoId) {
+                userStopped.add(videoId)
+                MixedAnalyzer.get(appContext).cancel(videoId)
+            }
+            if (videoId in _working.value) _working.value = _working.value - videoId
         }
     }
 
@@ -189,19 +205,34 @@ object MixedAnalysis {
         try {
             while (true) {
                 val next = synchronized(lock) {
-                    val first = queue.entries.firstOrNull() ?: return@synchronized null
-                    queue.remove(first.key)
-                    first.value
+                    val first = queue.entries.firstOrNull()
+                    if (first == null) {
+                        // Said under the same lock that adds, so nothing queued right now is left behind.
+                        worker = null
+                        null
+                    } else {
+                        queue.remove(first.key)
+                        current = first.key
+                        userStopped.remove(first.key)
+                        first.value
+                    }
                 } ?: break
                 val carryOn = try {
                     measure(next)
                 } finally {
-                    _working.value = _working.value - next.videoId
+                    synchronized(lock) {
+                        current = null
+                        if (next.videoId !in queue) _working.value = _working.value - next.videoId
+                    }
+                    _progress.value = emptyMap()
                 }
                 if (!carryOn) {
                     // No model, so nothing behind this song can be measured either.
-                    synchronized(lock) { queue.clear() }
-                    _working.value = emptySet()
+                    synchronized(lock) {
+                        queue.clear()
+                        _working.value = emptySet()
+                        worker = null
+                    }
                     break
                 }
             }
@@ -210,74 +241,63 @@ object MixedAnalysis {
         }
     }
 
-    /** Measures [song] with essentia. Always true: nothing about one song stops the rest from being measured. */
+    /** Measures [song] with Automix. False only when nothing at all can be measured: the models are not there. */
     private suspend fun measure(song: Song): Boolean {
         val id = song.videoId
-        val again = forced.remove(id)
-        if (!again) {
-            if (id in gaveUp) return true
-            if (memory[id]?.isUsable == true) return true
-            warm(listOf(song))
-            if (memory[id]?.isUsable == true) return true
-        }
+        if (id in gaveUp || memory[id]?.isUsable == true) return true
+        warm(listOf(song))
+        if (memory[id]?.isUsable == true) return true
         val uri = MixedPlaylists.currentUri(song)
         if (uri == null) {
             logMixed("no readable file for $id; left as it is")
+            gaveUp.add(id)
             return true
         }
+        // A party or karaoke holds all measuring: wait it out rather than call the song unmeasurable.
+        while (paused()) {
+            if (id in userStopped) return true
+            delay(1_000)
+        }
+        if (!ensureModels()) {
+            MixedBuilds.report("Couldn't download the Automix models. Check the connection and tap No mix.")
+            return false
+        }
+        if (id in userStopped) return true
 
         AutomixEffort.setBackground(true)
-        current = id
-        val result = try {
-            EssentiaAnalyzer.analyze(appContext, song.copy(localUri = uri), durationSeconds(song))
-        } finally {
-            current = null
-        }
-        if (result == null && bumped.remove(id)) {
-            // Stopped for another song: it waits its turn again, as it was, and nothing is lost.
-            if (again) forced.add(id)
-            add(listOf(song), atFront = false)
-            return true
-        }
-        val stopped = userStopped.remove(id)
-        if (result == null && again && !stopped) {
-            // Asked for by the listener and not possible: say so, rather than let the row go quiet.
-            _unreadable.value = song
-        }
-        if (result != null && result.isUsable) {
-            EssentiaStore.save(appContext, result)
-            EssentiaStore.clearFresh(appContext, id)
-            memory[id] = result
-            gaveUp.remove(id)
-            _revision.value = _revision.value + 1
-            if (again) MixedPlaylists.afterReanalysis(id)
-        } else if (memory[id]?.isUsable != true) {
-            gaveUp.add(id)
-        }
-        return true
-    }
+        val analyzer = MixedAnalyzer.get(appContext)
+        analyzer.request(id, Uri.parse(uri), durationSeconds(song))
 
-    /** Measures [song] again with essentia, whoever measured it before. What it had stays until the new measurement lands. */
-    fun reanalyze(song: Song, interrupt: Boolean = false) {
-        forced.add(song.videoId)
-        gaveUp.remove(song.videoId)
-        if (interrupt) {
-            current?.takeIf { it != song.videoId }?.let { running ->
-                bumped.add(running)
-                EssentiaAnalyzer.cancel(running)
+        val began = SystemClock.elapsedRealtime()
+        var seenRunning = false
+        while (SystemClock.elapsedRealtime() - began < MAX_WAIT_MS) {
+            delay(POLL_MS)
+            if (id in userStopped) return true
+            if (analyzer.isAnalysing(id)) {
+                seenRunning = true
+                analyzer.progressOf(id)?.let { _progress.value = mapOf(id to it) }
+            } else if (analyzer.isAnalysed(id) || seenRunning || SystemClock.elapsedRealtime() - began > START_GRACE_MS) {
+                break
             }
         }
-        add(listOf(song), atFront = true)
-    }
-
-    /** The id of the song being measured now, or null. */
-    fun runningId(): String? = current
-
-    /** Gives up on [videoId]: the listener changed their mind. */
-    fun cancel(videoId: String) {
-        forced.remove(videoId)
-        userStopped.add(videoId)
-        EssentiaAnalyzer.cancel(videoId)
+        val result = analyzer.analysisFor(id)
+        when {
+            result.isUsable -> {
+                memory[id] = result
+                _revision.value = _revision.value + 1
+            }
+            analyzer.isAnalysed(id) -> {
+                logMixed("automix could make nothing of $id")
+                gaveUp.add(id)
+                MixedBuilds.report("Couldn't analyze \u201c${song.title}\u201d.")
+                _revision.value = _revision.value + 1
+            }
+            // Cut off by a party or karaoke starting: it waits its turn again.
+            seenRunning && paused() -> synchronized(lock) { queue[id] = song }
+            // Never started — the phone is too hot, say. Left for the next time something asks.
+            else -> logMixed("analysis of $id did not start")
+        }
+        return true
     }
 
     /**
@@ -286,6 +306,22 @@ object MixedAnalysis {
      * without them reads as "no evidence", so a mixed playlist asks for them
      * itself and waits, rather than marking every song as unmeasurable.
      */
+    private suspend fun ensureModels(): Boolean {
+        MixedAnalyzer.get(appContext) // creating it installs AutomixModels
+        if (AutomixModels.state.value is AutomixModels.State.Ready) return true
+        AutomixModels.download()
+        delay(1_000)
+        val began = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - began < MODEL_WAIT_MS) {
+            when (AutomixModels.state.value) {
+                is AutomixModels.State.Ready -> return true
+                is AutomixModels.State.Failed -> return false
+                else -> delay(500)
+            }
+        }
+        return false
+    }
+
     /** The length the song's row states, 0 when it states none. Never touches the disk, so it is safe while drawing. */
     fun listedSeconds(song: Song): Double = parseClock(song.durationText) ?: 0.0
 
@@ -314,4 +350,10 @@ object MixedAnalysis {
     private const val MODEL_WAIT_MS = 20 * 60_000L
     private const val START_GRACE_MS = 8_000L
     private const val MAX_WAIT_MS = 12 * 60_000L
+}
+
+/** To the app's own log, which Settings can copy, and to logcat, where a tool like LogFox shows it too. */
+internal fun logMixed(message: String) {
+    com.music.bitchord.data.TrackLog.d("BitChordMixed", message)
+    android.util.Log.w("BitChordMixed", message)
 }

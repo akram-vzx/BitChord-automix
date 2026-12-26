@@ -271,7 +271,7 @@ internal fun MixViewContent(view: MixTransitionView, progress: State<Float>, liv
 
 /** The skeletons' sweep, 0..1, running only while something on the card is still coming. */
 @Composable
-private fun rememberSkeletonSweep(active: Boolean): State<Float> {
+fun rememberSkeletonSweep(active: Boolean): State<Float> {
     if (!active) return remember { mutableFloatStateOf(0f) }
     return rememberInfiniteTransition(label = "mixSkeleton").animateFloat(
         initialValue = 0f,
@@ -288,7 +288,7 @@ private val SkeletonBase = Color.White.copy(alpha = 0.08f)
 private val SkeletonHighlight = Color.White.copy(alpha = 0.18f)
 
 /** The highlight band across [width] at [sweep]: from fully off one edge to fully off the other. */
-private fun skeletonBrush(width: Float, sweep: Float): Brush {
+fun skeletonBrush(width: Float, sweep: Float): Brush {
     val band = width * 0.5f
     val startX = -band + sweep * (width + band * 2)
     return Brush.horizontalGradient(

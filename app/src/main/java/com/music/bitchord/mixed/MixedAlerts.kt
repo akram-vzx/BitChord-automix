@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Adjust
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.collectAsState
@@ -329,7 +328,6 @@ private fun MixedInputCard(
 internal fun MixedSongMenu(
     hazeState: HazeState,
     anchor: Rect,
-    onReanalyze: () -> Unit,
     onChangeSpeed: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -353,9 +351,7 @@ internal fun MixedSongMenu(
             hazeState = hazeState,
             anchorIsPoint = true,
         ) {
-            IosMenuRow(label = "Re-analyze", icon = Icons.Rounded.Adjust, onClick = { close(onReanalyze) })
             if (MixedSpeeds.ENABLED) {
-                IosMenuSeparator()
                 IosMenuRow(label = "Change song speed", icon = Icons.Rounded.Speed, onClick = { close(onChangeSpeed) })
             }
         }

@@ -93,6 +93,8 @@ import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.MixedGoldLabel
 import com.music.bitchord.ui.icons.BitChordIcons
+import com.music.bitchord.ui.player.rememberSkeletonSweep
+import com.music.bitchord.ui.player.skeletonBrush
 import com.music.bitchord.ui.screens.ActionPill
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
@@ -108,8 +110,9 @@ private val GREEN = Color(0xFF1ED760)
  * tempo and key, a handle to drag by — with a pill between each pair that says
  * whether (and how) they are mixed.
  *
- * Tapping the pill of a pair with no mix builds one; tapping an Auto or Manual
- * pill opens the editor on it.
+ * Automix analyses each pair by itself: the pill shines while it does, and a
+ * tap on it then shows how far it has got. Tapping an Auto or Manual pill
+ * opens the editor on it.
  */
 @Composable
 fun MixedPlaylistScreen(
@@ -132,30 +135,23 @@ fun MixedPlaylistScreen(
     }
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
     val working by MixedAnalysis.working.collectAsStateWithLifecycle()
-    val essentiaProgress by EssentiaAnalyzer.progress.collectAsStateWithLifecycle()
+    val progress by MixedAnalysis.progress.collectAsStateWithLifecycle()
+    val models by AutomixModels.state.collectAsStateWithLifecycle()
     // Songs remembered at an address the downloads have moved on from are brought up to date when the page opens.
     LaunchedEffect(playlist.id) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MixedPlaylists.refreshUris() } }
-    val building by MixedBuilds.inProgress.collectAsStateWithLifecycle()
     val downloads by Downloads.active.collectAsStateWithLifecycle()
 
     var editing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    var menuSong by remember { mutableStateOf<Song?>(null) }
-    var menuAnchor by remember { mutableStateOf(Rect.Zero) }
-    var startPending by remember { mutableStateOf<Song?>(null) }
-    var speedSong by remember { mutableStateOf<Song?>(null) }
-    var reanalysingId by remember { mutableStateOf<String?>(null) }
-    var reanalysisSeen by remember { mutableStateOf(false) }
+    /** The pair whose analysis window is open. */
+    var watching by remember { mutableStateOf<Pair<String, String>?>(null) }
     var sortPending by remember { mutableStateOf<List<Song>?>(null) }
 
     val songs = playlist.songs
     val ids = songs.map { it.videoId to it.localUri }
-    LaunchedEffect(ids) {
-        MixedAnalysis.warm(songs)
-        MixedAnalysis.enqueue(songs.filter { it.localUri != null })
-    }
+    LaunchedEffect(ids) { MixedAnalysis.warm(songs) }
     LaunchedEffect(Unit) {
         MixedBuilds.problems.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
@@ -194,12 +190,8 @@ fun MixedPlaylistScreen(
     val readySongs = songs.filter { it.localUri != null }
     val minutes = readySongs.sumOf { MixedAnalysis.listedSeconds(it) }.div(60.0).roundToInt()
     val pending = songs.count { it.localUri == null }
-    val unmeasured = readySongs.count { MixedAnalysis.tempoOf(it) == null }
-    // Songs essentia could not make anything of and that nothing is working on now.
-    val stuck = readySongs.count { MixedAnalysis.tempoOf(it) == null && it.videoId !in working }
     val status = when {
         pending > 0 -> "Downloading $pending song${if (pending == 1) "" else "s"}…"
-        stuck > 0 -> "$stuck song${if (stuck == 1) "" else "s"} not measured. Hold one to re-analyze it."
         else -> "On this device"
     }
     val retryModel: (() -> Unit)? = null
@@ -273,7 +265,7 @@ fun MixedPlaylistScreen(
             if (songs.isEmpty()) {
                 item(key = "empty") {
                     Text(
-                        "No songs yet. Open the ⋮ menu of any song, choose Add to playlist and tick this playlist. Each song is downloaded first, then measured for tempo and key.",
+                        "No songs yet. Open the ⋮ menu of any song, choose Add to playlist and tick this playlist. Each song is downloaded first, then Automix analyzes each pair of neighbouring songs and mixes them.",
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
                         color = palette.onBackgroundVariant,
                         fontSize = 15.sp,
@@ -306,7 +298,6 @@ fun MixedPlaylistScreen(
                         // The tempo the song is played at: its own, times the speed it was given in this playlist.
                         tempo = MixedAnalysis.tempoOf(song)?.let { it.copy(bpm = it.bpm * playlist.rateOf(song)) },
                         analysing = song.videoId in working && MixedAnalysis.tempoOf(song) == null,
-                        progress = essentiaProgress[song.videoId],
                         download = downloads[song.videoId],
                         isCurrent = song.videoId == currentVideoId,
                         isPlaying = isPlaying,
@@ -318,10 +309,6 @@ fun MixedPlaylistScreen(
                                     onPlay(readySongs, at)
                                 }
                             }
-                        },
-                        onLongClick = { anchor ->
-                            menuAnchor = anchor
-                            menuSong = song
                         },
                         onRemove = { removing = currentIndex.value },
                         handle = Modifier.pointerInput(Unit) {
@@ -364,18 +351,22 @@ fun MixedPlaylistScreen(
                     )
                     if (next != null) {
                         val transition = playlist.transitionBetween(song, next)
-                        val buildingNow = MixedBuilds.key(playlist.id, song, next) in building
-                        val state = if (buildingNow) MixState.MIXING else transition.state
+                        val mix = transition.mix
+                        // An "Auto" from before it was Automix's own is analysed again like a pair with no mix.
+                        val open = transition.state == MixState.NONE ||
+                            (transition.state == MixState.AUTO && mix?.autoStyle.isNullOrEmpty())
+                        val analysing = open && MixedPlaylists.pairKey(song, next) !in playlist.declined &&
+                            (song.videoId in working || next.videoId in working)
                         JoinPill(
                             palette = palette,
-                            state = state,
-                            composite = transition.mix?.composite,
+                            state = if (analysing) MixState.MIXING else transition.state,
+                            composite = mix?.composite,
                             ready = song.localUri != null && next.localUri != null,
                             onClick = {
-                                when (state) {
-                                    MixState.NONE -> MixedBuilds.start(playlist.id, song, next)
-                                    MixState.AUTO, MixState.MANUAL -> editing = song.videoId to next.videoId
-                                    MixState.MIXING -> Unit
+                                when {
+                                    analysing -> watching = song.videoId to next.videoId
+                                    transition.state == MixState.NONE -> MixedBuilds.request(playlist.id, song, next)
+                                    else -> editing = song.videoId to next.videoId
                                 }
                             },
                         )
@@ -387,20 +378,38 @@ fun MixedPlaylistScreen(
         }
     }
 
-    // "No mix" between songs not measured yet: say so, and that the measuring is at full power.
-    val waitingFor = songs.zipWithNext().firstOrNull { (a, b) ->
-        MixedBuilds.key(playlist.id, a, b) in building && (MixedAnalysis.tempoOf(a) == null || MixedAnalysis.tempoOf(b) == null)
-    }
-    waitingFor?.let { (a, b) ->
-        val count = listOf(a, b).count { MixedAnalysis.tempoOf(it) == null }
-        MixedProgressAlert(
-            hazeState = hazeState,
-            title = "Analyzing",
-            line = "Analyzing $count song${if (count == 1) "" else "s"}, please wait",
-            detail = "Working in full power",
-            cancelLabel = "Cancel",
-            onCancel = { MixedBuilds.cancel(MixedBuilds.key(playlist.id, a, b)) },
-        )
+    watching?.let { (from, to) ->
+        val a = songs.firstOrNull { it.videoId == from }
+        val b = songs.firstOrNull { it.videoId == to }
+        val neighbours = a != null && b != null && songs.indexOf(b) == songs.indexOf(a) + 1
+        // The window closes by itself once there is nothing left to wait for.
+        if (a == null || b == null || !neighbours || (from !in working && to !in working)) {
+            LaunchedEffect(from, to) { watching = null }
+        } else {
+            val downloading = models as? AutomixModels.State.Downloading
+            fun done(song: Song): Float =
+                if (MixedAnalysis.analysisOf(song.videoId) != null) 1f else progress[song.videoId] ?: 0f
+            val fraction = downloading?.fraction?.toFloat() ?: ((done(a) + done(b)) / 2f)
+            MixedProgressAlert(
+                hazeState = hazeState,
+                title = "Analyzing",
+                line = (if (downloading != null) "Downloading the Automix models" else "Analyzing both songs") +
+                    " ${(fraction * 100).roundToInt()}%",
+                detail = if (MixedAnalysis.paused()) {
+                    "Paused while Karaoke or a listening party is on"
+                } else {
+                    "\u201c${a.title}\u201d \u2192 \u201c${b.title}\u201d"
+                },
+                cancelLabel = "Cancel",
+                onCancel = {
+                    MixedBuilds.cancel(playlist.id, a, b)
+                    watching = null
+                },
+                fraction = fraction,
+                // A tap outside only hides it: the analysis carries on, and the pill keeps shining.
+                onHide = { watching = null },
+            )
+        }
     }
 
     removing?.let { index ->
@@ -439,125 +448,6 @@ fun MixedPlaylistScreen(
         )
     }
 
-    // The waiting alert of a re-analysis closes by itself once the song is no longer being measured.
-    LaunchedEffect(reanalysingId, working) {
-        val id = reanalysingId ?: return@LaunchedEffect
-        if (id in working) reanalysisSeen = true
-        else if (reanalysisSeen) {
-            reanalysingId = null
-            reanalysisSeen = false
-        }
-    }
-    fun startReanalysis(song: Song, interrupt: Boolean) {
-        reanalysisSeen = false
-        MixedAnalysis.reanalyze(song, interrupt)
-        reanalysingId = song.videoId
-    }
-    menuSong?.let { song ->
-        MixedSongMenu(
-            hazeState = hazeState,
-            anchor = menuAnchor,
-            onReanalyze = {
-                menuSong = null
-                val running = MixedAnalysis.runningId()
-                // One song is measured at a time: asked for while another is, the listener chooses.
-                if (running != null && running != song.videoId) startPending = song else startReanalysis(song, false)
-            },
-            onChangeSpeed = {
-                menuSong = null
-                speedSong = song
-            },
-            onDismiss = { menuSong = null },
-        )
-    }
-    startPending?.let { song ->
-        val runningTitle = songs.firstOrNull { it.videoId == MixedAnalysis.runningId() }?.title
-        MixedAlert(
-            hazeState = hazeState,
-            title = "Another song is being analyzed",
-            description = (runningTitle?.let { "“$it” is being analyzed now. " } ?: "") +
-                "Start “${song.title}” first? The other one waits its turn.",
-            confirmLabel = "Start",
-            onConfirm = {
-                startPending = null
-                startReanalysis(song, true)
-            },
-            onDismiss = { startPending = null },
-        )
-    }
-    speedSong?.let { song ->
-        val at = songs.indexOfFirst { it.videoId == song.videoId }
-        val baseBpm = MixedAnalysis.analysisOf(song.videoId)?.bpm
-        if (at < 0 || baseBpm == null) {
-            speedSong = null
-        } else {
-            fun neighbour(other: Song?): SpeedNeighbour? =
-                other?.let { SpeedNeighbour(it, MixedAnalysis.tempoOf(it)?.bpm?.times(playlist.rateOf(it))) }
-            MixedSpeedSheet(
-                hazeState = hazeState,
-                baseBpm = baseBpm,
-                initialRate = playlist.rateOf(song),
-                previous = neighbour(songs.getOrNull(at - 1)),
-                next = neighbour(songs.getOrNull(at + 1)),
-                onSave = { rate ->
-                    MixedPlaylists.setSpeed(playlist.id, song.videoId, rate)
-                    speedSong = null
-                },
-                onDismiss = { speedSong = null },
-            )
-        }
-    }
-    reanalysingId?.let { id ->
-        val song = songs.firstOrNull { it.videoId == id }
-        if (song == null) {
-            reanalysingId = null
-        } else {
-            val shown = essentiaProgress[id]
-            MixedProgressAlert(
-                hazeState = hazeState,
-                title = "Analyzing",
-                line = "“${song.title}”" + (shown?.let { " ${(it * 100).roundToInt()}%" } ?: ""),
-                detail = "Measured again with essentia",
-                cancelLabel = "Cancel",
-                onCancel = {
-                    MixedAnalysis.cancel(id)
-                    reanalysingId = null
-                },
-                fraction = shown,
-                // A tap outside only hides it: the song keeps being measured, its row shows how far it is.
-                onHide = {
-                    reanalysingId = null
-                    reanalysisSeen = false
-                },
-            )
-        }
-    }
-    val unreadable by MixedAnalysis.unreadable.collectAsStateWithLifecycle()
-    LaunchedEffect(unreadable) {
-        if (unreadable != null) {
-            reanalysingId = null
-            reanalysisSeen = false
-        }
-    }
-    unreadable?.takeIf { bad -> songs.any { it.videoId == bad.videoId } }?.let { bad ->
-        MixedAlert(
-            hazeState = hazeState,
-            title = "This song can't be read",
-            description = "\u201c${bad.title}\u201d plays, but its file can't be opened to be analyzed. " +
-                "It will be removed from the app, with everything saved for it, and the app will restart. Add it again after that.",
-            confirmLabel = "Remove and restart",
-            onConfirm = {
-                MixedAnalysis.clearUnreadable()
-                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    MixedPlaylists.purgeSong(bad)
-                    // Time for what was just saved to reach the disk before the process goes.
-                    kotlinx.coroutines.delay(900)
-                    restartApp(context)
-                }
-            },
-            onDismiss = { MixedAnalysis.clearUnreadable() },
-        )
-    }
     if (renaming) {
         MixedInputAlert(
             hazeState = hazeState,
@@ -699,36 +589,19 @@ private fun SongRow(
     song: Song,
     tempo: SongTempo?,
     analysing: Boolean,
-    progress: Float?,
     download: DownloadState?,
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onLongClick: (Rect) -> Unit,
     onRemove: () -> Unit,
     handle: Modifier,
 ) {
     val pending = song.localUri == null
-    // Where the finger went down, in the window: the menu a long press opens grows from there.
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    var lastDown by remember { mutableStateOf(Offset.Zero) }
     Row(
         Modifier
             .fillMaxWidth()
             .height(SONG_H)
-            .onGloballyPositioned { origin = it.positionInWindow() }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    lastDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position
-                }
-            }
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    val point = origin + lastDown
-                    onLongClick(Rect(point.x, point.y, point.x + 1f, point.y + 1f))
-                },
-            )
+            .clickable(onClick = onClick)
             .padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -758,17 +631,6 @@ private fun SongRow(
                 color = palette.onBackgroundVariant,
                 fontSize = 14.sp,
             )
-            // Being measured: the same line the waiting alert has, with how far along it is.
-            if (progress != null) {
-                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("${(progress * 100).roundToInt()}%", fontSize = 12.sp, color = palette.onBackgroundVariant)
-                }
-            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
@@ -811,15 +673,18 @@ private fun SongRow(
 private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String?, ready: Boolean, onClick: () -> Unit) {
     val pillColor = palette.elevated
     val isAuto = (state == MixState.AUTO || state == MixState.MANUAL) && (composite == null || composite == "auto")
+    // [MixState.MIXING] is a pair Automix is analysing: the pill shines the way the mix view's placeholders do.
+    val analysing = ready && state == MixState.MIXING
+    val sweep = rememberSkeletonSweep(analysing)
     val label = when {
         !ready -> "Waiting for download"
         state == MixState.NONE -> "No mix"
-        state == MixState.MIXING -> "Mixing…"
+        state == MixState.MIXING -> "Analyzing"
         isAuto -> "Auto"
         composite == null || composite == PresetCatalog.CUSTOM -> "Custom"
         else -> PresetCatalog.composites.firstOrNull { it.id == composite }?.label ?: "Custom"
     }
-    val clickable = ready && state != MixState.MIXING
+    val clickable = ready
     Row(
         Modifier
             .fillMaxWidth()
@@ -837,13 +702,13 @@ private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String
                 .height(40.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(pillColor)
+                .drawBehind { if (analysing) drawRect(skeletonBrush(size.width, sweep.value)) }
                 .clickable(enabled = clickable, onClick = onClick)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when {
-                state == MixState.MIXING -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onBackground)
-                isAuto || state == MixState.NONE || !ready ->
+                isAuto || state == MixState.NONE || state == MixState.MIXING || !ready ->
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = if (isAuto) Color.White else palette.onBackgroundVariant, modifier = Modifier.size(20.dp))
                 else -> Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
             }

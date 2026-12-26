@@ -55,11 +55,11 @@ import java.util.Locale
 
 /**
  * Produces [TrackAnalysis] for tracks that are about to be mixed, and hands it
- * to [TransitionPlanner].
+ * to [MixPlanner].
  *
  * [analysisFor] is called from the crossfade watcher every tick, so it never
  * blocks or computes: it returns what is already known, and an unanalysed
- * track simply reads as no evidence, which the policy ladder answers with a
+ * track simply reads as no evidence, which the planner answers with a
  * plain fade.
  */
 @UnstableApi
@@ -106,11 +106,16 @@ class TrackAnalyzer(
      * an uncached track a megabyte fetched over the same connection the party's
      * own sync is sharing.
      *
+     * Karaoke holds the mix the same way, and its own stem model needs every bit of
+     * the CPU it can get to stay ahead of playback; a pass running beside it would
+     * make it fall behind for a transition that cannot happen either.
+     *
      * Read fresh at every entry point and between the stages of a pass in
      * flight, rather than latched when the party starts, so joining one stops
      * the work already running instead of only the work not yet queued.
      */
-    private val stopped: Boolean get() = ListenTogether.state.value.inParty
+    private val stopped: Boolean
+        get() = ListenTogether.state.value.inParty || AppSettings.karaokeEnabled.value
 
     /** The last thermal status the system reported; see [overheated]. */
     @Volatile private var thermalStatus = 0
@@ -122,8 +127,8 @@ class TrackAnalyzer(
     private val thermalWatch by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             context.getSystemService(PowerManager::class.java)?.let { power ->
-                thermalStatus = power.currentThermalStatus
-                power.addThermalStatusListener(Runnable::run) { thermalStatus = it }
+                noteThermal(power.currentThermalStatus)
+                power.addThermalStatusListener(Runnable::run) { noteThermal(it) }
             }
         }
     }
@@ -137,10 +142,15 @@ class TrackAnalyzer(
      * left unmeasured gets a plain crossfade, and is measured on a later tick
      * once the phone has cooled. A pass already running finishes.
      */
+    private fun noteThermal(status: Int) {
+        thermalStatus = status
+        AppSettings.automixCooling.value = status >= PowerManager.THERMAL_STATUS_SEVERE
+    }
+
     private val overheated: Boolean
         get() {
             thermalWatch
-            return thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+            return AppSettings.automixCooling.value
         }
 
     /**
@@ -241,8 +251,29 @@ class TrackAnalyzer(
     /**
      * What is known about [trackId] right now: never a computation, never a
      * block. Returns an empty analysis for anything not yet finished, which
-     * [assessTransitionTier] reads as no evidence rather than as a failure.
+     * [MixPlanner] reads as no evidence rather than as a failure.
      */
+    /** How far the whole-track pass of each track in flight has got, 0..1. */
+    private val stages = java.util.concurrent.ConcurrentHashMap<String, Float>()
+
+    /** Passes in flight that nobody wants the answer of any more; see [cancel]. */
+    private val cancelled: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Drops a recorded failure, so the next [request] tries [trackId] again. */
+    fun forgetFailure(trackId: String) {
+        if (results[trackId]?.isUsable == false) results.remove(trackId)
+    }
+
+    /** How far the analysis of [trackId] has got, or null while none is running. Counted in stages, not in time. */
+    fun progressOf(trackId: String): Float? = stages[trackId]
+
+    /** Stops the pass in flight for [trackId] at its next stage. Nothing is recorded, so it can be asked for again. */
+    fun cancel(trackId: String) {
+        if (trackId in running) cancelled.add(trackId)
+    }
+
+    private fun abandoned(trackId: String): Boolean = stopped || trackId in cancelled
+
     fun analysisFor(trackId: String): TrackAnalysis = results[trackId] ?: TrackAnalysis(trackId = trackId)
 
     /**
@@ -308,6 +339,8 @@ class TrackAnalyzer(
         // a catalogue match on the network for a track the party will never
         // mix. See [stopped].
         if (stopped) return
+        // Asked for again while a cancelled pass is still winding down: it is wanted after all.
+        cancelled.remove(trackId)
         if (trackId in running) return
         // A track measured in an earlier session costs nothing to restore, so
         // only the work below waits for the phone to cool.
@@ -430,7 +463,7 @@ class TrackAnalyzer(
                 // started while the track ahead of it was being measured. Every
                 // task behind that one turns into this return, which drains the
                 // backlog without needing to reach into the executor's queue.
-                if (stopped) return@execute
+                if (abandoned(trackId)) return@execute
                 if (usableComplete) {
                     val outcome = analyze(trackId, analysisUri, durationSeconds)
                     val whole = outcome.analysis
@@ -494,6 +527,8 @@ class TrackAnalyzer(
                 }
             } finally {
                 running.remove(trackId)
+                stages.remove(trackId)
+                cancelled.remove(trackId)
                 // The session holds the model's arena and a parsed ONNX graph in native heap for
                 // as long as it is open, which a backgrounded music player cannot justify between
                 // transitions. Released the moment nothing is in flight; reloading costs under a
@@ -731,6 +766,7 @@ class TrackAnalyzer(
             mixInTime = entry?.mixInTime ?: 0.0,
             mixInCandidates = entry?.mixInCandidates.orEmpty(),
             headBeats = grid?.let { BeatSide(it.beats, it.downbeats, it.bpm, it.beatConfidence) },
+            levelWindows = listOfNotNull(head.levelWindow),
         )
     }
 
@@ -953,7 +989,7 @@ class TrackAnalyzer(
         effectiveDuration: Double,
     ): Structural {
         val structRate = TrackFeatures.sampleRate
-        val decoded = copy.open()?.use { AudioDecoder.decodeRegion(it, 0.0, effectiveDuration) { stopped } }
+        val decoded = copy.open()?.use { AudioDecoder.decodeRegion(it, 0.0, effectiveDuration) { abandoned(trackId) } }
             ?: return Structural(null)
         val (pcm, _) = decoded
 
@@ -1067,6 +1103,7 @@ class TrackAnalyzer(
         // held while the models ran, in a process that was reaching a 256 MB heap limit and had
         // died on it. Returning is what releases them — a `val` cannot be nulled, and a narrower
         // scope alone does not make ART treat one as dead.
+        stages[trackId] = STAGE_STARTED
         val structural = structure(trackId, uri, copy, effectiveDuration)
         // A party started while Pass 1 was decoding. Dropped as "no result"
         // rather than as a failure — the track was never measured, so nothing
@@ -1076,7 +1113,7 @@ class TrackAnalyzer(
         // Read *before* the two lines below, not after, because an abort comes
         // back from [structure] as a decode that produced nothing, and that is
         // exactly what those lines write a permanent "cannot be analysed" for.
-        if (stopped) return WholeTrack(null)
+        if (abandoned(trackId)) return WholeTrack(null)
         if (structural.decodedShort) return WholeTrack(null, decodedShort = true)
         val features = structural.features ?: return WholeTrack(empty(trackId, effectiveDuration))
 
@@ -1084,24 +1121,27 @@ class TrackAnalyzer(
         // the opening and the ending only. A transition only ever reads the tail of the outgoing
         // track and the head of the incoming one, and a track is both of those at different
         // moments, so the middle is never decoded for this. Both models read the same decoded
-        // window, so its stereo buffer is paid for once. The spans match the loop mix's searches:
-        // its incoming loop is looked for in the first 45 s, its outgoing one in the last 60.
+        // window, so its stereo buffer is paid for once.
         val span = modelWindowSeconds()
         // Spans that the windows tile exactly, overlaps included: one window more
         // here is a whole extra pass of both models.
         val headEnd = minOf(effectiveDuration, HEAD_MODEL_WINDOWS * span - (HEAD_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS)
         val tailStart = max(0.0, effectiveDuration - (TAIL_MODEL_WINDOWS * span - (TAIL_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS))
         val regions = ArrayList<Region>()
-        for ((from, to) in modelWindows(headEnd, tailStart, effectiveDuration, span)) {
+        val windows = modelWindows(headEnd, tailStart, effectiveDuration, span)
+        stages[trackId] = STAGE_STRUCTURE
+        for ((index, window) in windows.withIndex()) {
+            val (from, to) = window
             // Checked between windows: an abort leaves a window missing, which
             // is indistinguishable from one the models found nothing in — and
             // that would be published, and persisted, with the DSP estimate
             // standing in. A result assembled out of a half-finished analysis
             // is worse than none.
-            if (stopped) return WholeTrack(null)
+            if (abandoned(trackId)) return WholeTrack(null)
             region(openSource, from, to, features)?.let(regions::add)
+            stages[trackId] = STAGE_STRUCTURE + (STAGE_WINDOWS - STAGE_STRUCTURE) * (index + 1) / windows.size
         }
-        if (stopped) return WholeTrack(null)
+        if (abandoned(trackId)) return WholeTrack(null)
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1180,9 +1220,9 @@ class TrackAnalyzer(
         val features: TrackFeatures.Features? = null,
         /** Where the decode really began (the extractor seeks to a sync sample at or before the ask). */
         val start: Double = 0.0,
-        /** The vocal model's raw output over this window, for the loop mix's vocal check. */
+        /** The vocal model's raw output over this window, for Automix's vocal check. */
         val vocalWindow: CurveWindow? = null,
-        /** RMS level over this window, for the loop mix's loudness check. */
+        /** RMS level over this window, for the energy and loudness checks. */
         val levelWindow: CurveWindow? = null,
     )
 
@@ -1335,7 +1375,9 @@ class TrackAnalyzer(
             features = inputs.derived,
             start = actualStart,
             vocalWindow = vocalValues?.let { CurveWindow(actualStart, VocalSpectrogram.frameRate, it) },
-            levelWindow = if (features != null) levelCurve(stereo, actualStart) else null,
+            // Every region, the head pass's included: it is what says where a song's sound
+            // really starts (see MixPlanner.soundStart), and it costs one pass over the samples.
+            levelWindow = levelCurve(stereo, actualStart),
         )
     }
 
@@ -1471,49 +1513,6 @@ class TrackAnalyzer(
     )
 
     /**
-     * Stereo audio of [fromSeconds]..[toSeconds] of [trackId] at [sampleRate],
-     * for a loop mix deck, read off the copy analysis measured (so the deck's
-     * loop is cut from the same audio its downbeats were found in). Null for a
-     * source-backed track: its analysis reads a matched YouTube recording, not
-     * what the player plays, and a deck spliced in from another master would
-     * land off the song it takes over from. Blocking — call it off the main
-     * thread.
-     */
-    fun loopRegion(
-        trackId: String,
-        uri: Uri,
-        durationSeconds: Double,
-        fromSeconds: Double,
-        toSeconds: Double,
-        sampleRate: Int,
-    ): com.music.bitchord.playback.loopmix.LoopRegion? {
-        if (uri.getQueryParameter("v") == null && uri.authority == "source") return null
-        val began = SystemClock.elapsedRealtime()
-        val copy = runCatching { copyToRead(trackId, uri, durationSeconds) }.getOrNull() ?: return null
-        val (stereo, start) = copy.open()?.use { source ->
-            AudioDecoder.decodeRegionStereo(source, max(0.0, fromSeconds), toSeconds) { stopped }
-        } ?: return null
-        if (stereo.left.isEmpty()) return null
-        val rate = sampleRate.toDouble()
-        val left: FloatArray
-        val right: FloatArray
-        if (abs(stereo.sampleRate - rate) > 0.5) {
-            left = MelSpectrogram.resample(stereo.left, stereo.sampleRate, rate) ?: return null
-            right = MelSpectrogram.resample(stereo.right, stereo.sampleRate, rate) ?: return null
-        } else {
-            left = stereo.left
-            right = stereo.right
-        }
-        Log.d(
-            TAG,
-            "Loop region $trackId from ${copy.key}: asked ${"%.2f".format(Locale.ROOT, fromSeconds)}s, " +
-                "got ${"%.3f".format(Locale.ROOT, start)}s + ${"%.2f".format(Locale.ROOT, left.size / rate)}s " +
-                "at ${stereo.sampleRate.toInt()}->$sampleRate Hz in ${SystemClock.elapsedRealtime() - began}ms",
-        )
-        return com.music.bitchord.playback.loopmix.LoopRegion(left, right, start)
-    }
-
-    /**
      * A three-band waveform of [fromSeconds]..[toSeconds] of [trackId], for the
      * Automix popup, read off the same copy analysis measured; null when there
      * is no such copy to read. Blocking — call it off the main thread.
@@ -1568,6 +1567,11 @@ class TrackAnalyzer(
 
     private companion object {
         const val TAG = "BitChordTrackAnalyzer"
+
+        /** Where [progressOf] stands as each stage of a whole-track pass is done. */
+        const val STAGE_STARTED = 0.03f
+        const val STAGE_STRUCTURE = 0.25f
+        const val STAGE_WINDOWS = 0.98f
 
         /**
          * What an unmeasured instant reads as. Below the policy's VOCAL_ACTIVE_THRESHOLD by

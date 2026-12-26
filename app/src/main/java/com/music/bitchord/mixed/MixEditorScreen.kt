@@ -170,17 +170,15 @@ fun MixEditorScreen(
     val haptics = LocalHapticFeedback.current
     val playlists by MixedPlaylists.playlists.collectAsStateWithLifecycle()
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
-    val loopNote by MixedPlayback.loopNote.collectAsStateWithLifecycle()
 
     val stored = playlists.firstOrNull { it.id == playlistId }?.transitionBetween(from, to)
     val analysisA = MixedAnalysis.analysisOf(from.videoId)
     val analysisB = MixedAnalysis.analysisOf(to.videoId)
     val durationA = remember(from.videoId, analysisA) { analysisA?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from) }
     val durationB = remember(to.videoId, analysisB) { analysisB?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to) }
-    // The speed the song going out is given in this playlist: the incoming song is matched to the tempo it has then.
-    val outRate = MixedPlaylists.get(playlistId)?.rateOf(from) ?: 1.0
-    val gridA = remember(analysisA) { analysisA?.let { BeatGrid(it) } }
-    val gridB = remember(analysisB) { analysisB?.let { BeatGrid(it) } }
+    // Each song's beat as one steady pattern, from the side it is mixed on.
+    val gridA = remember(analysisA) { analysisA?.let { BeatGrid.of(it, outgoing = true) } }
+    val gridB = remember(analysisB) { analysisB?.let { BeatGrid.of(it, outgoing = false) } }
     val colorsA = rememberWaveColors(from.thumbnailUrl)
     val colorsB = rememberWaveColors(to.thumbnailUrl)
 
@@ -212,24 +210,31 @@ fun MixEditorScreen(
 
     // Nothing stored (should not happen from the page, but a backup edited by hand might do it): build one.
     LaunchedEffect(analysisA != null && analysisB != null) {
-        if (mix == null && analysisA != null && analysisB != null) mix = MixedBuilder.build(from, to, outRate)
+        if (mix == null && analysisA != null && analysisB != null) mix = MixedBuilder.build(from, to)
     }
 
     fun change(next: ManualMix) {
-        val a = analysisA
-        val b = analysisB
-        var fixed = next
-        if (a != null && b != null) fixed = MixedBuilder.withTempo(fixed, a.bpm, b.bpm, outRate)
+        val before = mix
+        var fixed = next.copy(edited = true)
+        if (gridA != null && gridB != null) fixed = MixedBuilder.withTempo(fixed, gridA.bpm, gridB.bpm)
         if (durationA > 0) fixed = MixedBuilder.clamp(fixed, durationA)
         // A blend never starts in the first quarter of the song going out, nor ends in the last quarter of the song
-        // coming in, whenever the songs are long enough for that to be possible.
-        if (durationA > 0 && fixed.outStartSec < durationA * 0.25 && durationA * 0.75 > durationA * 0.25 + fixed.lengthSec) {
-            fixed = fixed.copy(outStartSec = durationA * 0.25)
+        // coming in, whenever the songs are long enough for that to be possible. Only a change of place or length is
+        // held to it, so editing a line never moves the songs. A magnet's beat is kept: the next one inside.
+        val resized = before == null || before.lengthSec != fixed.lengthSec
+        if (durationA > 0 && (resized || before?.outStartSec != fixed.outStartSec) &&
+            fixed.outStartSec < durationA * 0.25 && durationA * 0.75 > durationA * 0.25 + fixed.lengthSec
+        ) {
+            val least = durationA * 0.25
+            val at = gridA?.let { snapWithin(it, least, least, durationA, fixed.beatMagnet, fixed.barMagnet) } ?: least
+            fixed = fixed.copy(outStartSec = at)
         }
-        if (durationB > 0) {
+        if (durationB > 0 && (resized || before?.inCueSec != fixed.inCueSec)) {
             val intoSong = fixed.lengthSec * fixed.incomingRate
-            if (fixed.inCueSec + intoSong > durationB * 0.75 && durationB * 0.75 - intoSong > 0.0) {
-                fixed = fixed.copy(inCueSec = durationB * 0.75 - intoSong)
+            val most = durationB * 0.75 - intoSong
+            if (fixed.inCueSec > most && most > 0.0) {
+                val at = gridB?.let { snapWithin(it, most, 0.0, most, fixed.beatMagnet, fixed.barMagnet) } ?: most
+                fixed = fixed.copy(inCueSec = at)
             }
         }
         mix = fixed
@@ -247,7 +252,7 @@ fun MixEditorScreen(
     var loadingMore by remember { mutableIntStateOf(0) }
     val outKey = ((mix?.outStartSec ?: 0.0) / 10).toInt()
     val inKey = ((mix?.inCueSec ?: 0.0) / 10).toInt()
-    val barsKey = mix?.bars ?: 0
+    val barsKey = mix?.lengthSec?.toInt() ?: 0
     LaunchedEffect(analysisA != null, durationA, outKey, barsKey, mix != null) {
         val m = mix ?: return@LaunchedEffect
         if (analysisA == null || durationA <= 0.0) return@LaunchedEffect
@@ -304,14 +309,22 @@ fun MixEditorScreen(
 
     fun leadOf(m: ManualMix) = m.lengthSec * VIEW_LEAD_FRACTION
 
+    /** Puts the mix back to Automix's own, whole: its place, its length and its style. */
+    fun resetToAuto() {
+        scope.launch {
+            val auto = MixedBuilder.build(from, to) ?: return@launch
+            mix = auto.copy(beatMagnet = mix?.beatMagnet ?: true, barMagnet = mix?.barMagnet ?: false)
+            dirty = true
+            editedSincePlay = true
+        }
+    }
+
     fun startFrom(requestedT: Double) {
         val m = mix ?: return
-        // The song can only be started before the blend: the engine arms it from there. A loop has to be built
-        // first, so it is started further back — the cursor waits at the left edge until the song gets there.
-        val wanted = if (m.usesLoops) min(requestedT, -LOOP_PREVIEW_LEAD_SECONDS) else requestedT
+        // The song can only be started before the blend: the engine arms it from there.
         // (A very short blend's view is shorter than the least the engine needs, so the floor is never above it.)
-        val earliest = -max(max(leadOf(m), MIN_PRE_BLEND_SECONDS), if (m.usesLoops) LOOP_PREVIEW_LEAD_SECONDS else 0.0)
-        val t = wanted.coerceIn(earliest, -MIN_PRE_BLEND_SECONDS)
+        val earliest = -max(leadOf(m), MIN_PRE_BLEND_SECONDS)
+        val t = requestedT.coerceIn(earliest, -MIN_PRE_BLEND_SECONDS)
         val positionSec = max(0.0, m.outStartSec + t)
         cursorT = positionSec - m.outStartSec
         resumeT = null
@@ -356,12 +369,9 @@ fun MixEditorScreen(
         if (transport != Transport.STOPPED && m != null) MixedPlayback.setPreview(from.videoId, to.videoId, m)
     }
 
-    // The cursor follows the playing song. A loop mix is rendered apart from the player, whose own position
-    // no longer says where the blend is, so once the blend has begun the cursor runs on the clock instead.
+    // The cursor follows the playing song.
     LaunchedEffect(transport) {
         if (transport != Transport.PLAYING) return@LaunchedEffect
-        var wallRef = 0L
-        var haveRef = false
         val began = SystemClock.elapsedRealtime()
         var lastNow = began
         var shown = if (cursorT.isNaN()) 0.0 else cursorT
@@ -376,19 +386,8 @@ fun MixEditorScreen(
             }
             when (id) {
                 from.videoId -> {
-                    val into = position / 1000.0 - m.outStartSec
-                    if (m.usesLoops && into >= 0.0) {
-                        if (!haveRef) {
-                            wallRef = now - (into * 1000).toLong()
-                            haveRef = true
-                        }
-                        if (!playing) wallRef += now - lastNow
-                        cursorT = (now - wallRef) / 1000.0
-                    } else {
-                        haveRef = false
-                        shown = glide(shown, into, playing, (now - lastNow) / 1000.0)
-                        cursorT = shown
-                    }
+                    shown = glide(shown, position / 1000.0 - m.outStartSec, playing, (now - lastNow) / 1000.0)
+                    cursorT = shown
                 }
                 to.videoId -> {
                     shown = glide(shown, (position / 1000.0 - m.inCueSec) / m.incomingRate.coerceAtLeast(0.1), playing, (now - lastNow) / 1000.0)
@@ -547,7 +546,9 @@ fun MixEditorScreen(
                 label = "Save mix",
                 onClick = {
                     mix?.let {
-                        MixedPlaylists.setTransition(playlistId, from, to, MixTransition(MixState.MANUAL, it))
+                        // Left as Automix made it, or put back to that, it stays an Auto mix.
+                        val state = if (it.edited) MixState.MANUAL else MixState.AUTO
+                        MixedPlaylists.setTransition(playlistId, from, to, MixTransition(state, it))
                         onClose()
                     }
                 },
@@ -559,7 +560,7 @@ fun MixEditorScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator()
-                    Text("Measuring the songs…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Analyzing the songs…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             return@Column
@@ -599,8 +600,9 @@ fun MixEditorScreen(
             nudgeIncoming = nudgeIncoming,
             blink = { blinkAnim.value },
             onNudge = { direction ->
+                // A beat is the beat of the song being moved, in its own seconds; 20 ms is 20 ms of the blend.
                 val step = when (nudgeStep) {
-                    NudgeStep.BEAT -> current.beatSec
+                    NudgeStep.BEAT -> (if (nudgeIncoming) gridB?.beatSec?.div(current.incomingRate) else gridA?.beatSec) ?: current.beatSec
                     NudgeStep.MS5 -> 0.005
                     NudgeStep.MS1 -> 0.001
                 }
@@ -659,14 +661,8 @@ fun MixEditorScreen(
                         }
                     }
                     item {
-                        PresetChip("Auto", selected = current.composite == "auto", sparkle = true) {
-                            scope.launch {
-                                MixedBuilder.build(from, to, outRate)?.let { auto ->
-                                    // The blend's place stays where the listener put it; only the style goes back to Auto's.
-                                    change(auto.copy(outStartSec = current.outStartSec, inCueSec = current.inCueSec, bars = current.bars))
-                                    mix = mix?.copy(composite = "auto")
-                                }
-                            }
+                        PresetChip("Auto", selected = current.composite == ManualMix.AUTO && !current.edited, sparkle = true) {
+                            resetToAuto()
                         }
                     }
                     items(PresetCatalog.composites, key = { it.id }) { comp ->
@@ -686,27 +682,22 @@ fun MixEditorScreen(
                 if (current.composite == PresetCatalog.CUSTOM) {
                     MixTool.values().forEach { tool ->
                         ToolRow(tool, toolName(tool, easterEggNames), PresetCatalog.labelOf(tool, current)) { sheetTool = tool }
-                        if (tool == MixTool.LOOPING && current.usesLoops && loopNote != null) {
-                            Text(
-                                "The loop can't play here: $loopNote. This blend plays without it.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
-                            )
-                        }
                     }
                 }
                 BeatmatchRow(
                     mix = current,
-                    outBpm = analysisA.bpm * outRate,
-                    inBpm = analysisB.bpm,
+                    outBpm = gridA?.bpm ?: analysisA.bpm,
+                    inBpm = gridB?.bpm ?: analysisB.bpm,
                     onBeatmatch = { change(current.copy(tempoMatch = it)) },
                     // The two magnets exclude each other, and either one needs the tempo matched.
+                    // Switching a magnet on puts both songs on their beat (or bar) there and then.
                     onBeatMagnet = { on ->
-                        change(current.copy(beatMagnet = on, barMagnet = if (on) false else current.barMagnet, tempoMatch = current.tempoMatch || on))
+                        val next = current.copy(beatMagnet = on, barMagnet = if (on) false else current.barMagnet, tempoMatch = current.tempoMatch || on)
+                        change(if (on) onGrid(next, gridA, gridB) else next)
                     },
                     onBarMagnet = { on ->
-                        change(current.copy(barMagnet = on, beatMagnet = if (on) false else current.beatMagnet, tempoMatch = current.tempoMatch || on))
+                        val next = current.copy(barMagnet = on, beatMagnet = if (on) false else current.beatMagnet, tempoMatch = current.tempoMatch || on)
+                        change(if (on) onGrid(next, gridA, gridB) else next)
                     },
                 )
                 Spacer(Modifier.height((androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 8).dp))
@@ -738,13 +729,11 @@ fun MixEditorScreen(
                     Spacer(Modifier.width(12.dp))
                     Text(tool.label, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Spacer(Modifier.weight(1f))
-                    if (tool != MixTool.LOOPING) {
-                        TextButton(onClick = {
-                            sheetTool = null
-                            customTool = tool
-                            editingLane = lanesOf(tool).first()
-                        }) { Text("Customize", color = GREEN, fontWeight = FontWeight.SemiBold) }
-                    }
+                    TextButton(onClick = {
+                        sheetTool = null
+                        customTool = tool
+                        editingLane = lanesOf(tool).first()
+                    }) { Text("Customize", color = GREEN, fontWeight = FontWeight.SemiBold) }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp))
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -760,14 +749,6 @@ fun MixEditorScreen(
                             Text(preset.label, fontSize = 18.sp, modifier = Modifier.weight(1f))
                             if (preset.id == selectedId) Icon(Icons.Rounded.Check, contentDescription = null, tint = GREEN)
                         }
-                    }
-                    if (tool == MixTool.LOOPING) {
-                        Text(
-                            "The first 1, 2, 4 or 8 beats of the blend on the outgoing song repeat all the way through it, so the song is that much longer in the mix. A loop locks the two songs to one tempo, and the renderer has no low pass or echo, so those two lines are silent while one plays.",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        )
                     }
                 }
             }
@@ -795,7 +776,7 @@ fun MixEditorScreen(
             destructive = true,
             onConfirm = {
                 confirmReset = false
-                scope.launch { MixedBuilder.build(from, to, outRate)?.let { change(it) } }
+                resetToAuto()
             },
             onDismiss = { confirmReset = false },
         )
@@ -983,8 +964,10 @@ private fun MixGraph(
                         if (g.pxPerSec <= 0f) return@detectDragGestures
                         if (deck == 0) {
                             rawOut -= amount.x / g.pxPerSec
+                            val most = max(0.0, durationA - 1.0)
                             val snapped = gridA?.let { snapTime(it, rawOut, m.beatMagnet, m.barMagnet) } ?: rawOut
-                            val clamped = snapped.coerceIn(0.0, max(0.0, durationA - 1.0))
+                            val clamped = gridA?.let { snapWithin(it, rawOut, 0.0, most, m.beatMagnet, m.barMagnet) }
+                                ?: rawOut.coerceIn(0.0, most)
                             if (clamped != m.outStartSec) {
                                 if (clamped != lastSnapped && snapped != rawOut) onSnapNow()
                                 lastSnapped = clamped
@@ -992,8 +975,11 @@ private fun MixGraph(
                             }
                         } else {
                             rawIn -= amount.x / g.pxPerSec * m.incomingRate
+                            val least = 1.0 - m.lengthSec * m.incomingRate
+                            val most = max(0.0, durationB - m.lengthSec * m.incomingRate - 1.0)
                             val snapped = gridB?.let { snapTime(it, rawIn, m.beatMagnet, m.barMagnet) } ?: rawIn
-                            val clamped = snapped.coerceIn(1.0 - m.lengthSec * m.incomingRate, max(0.0, durationB - m.lengthSec * m.incomingRate - 1.0))
+                            val clamped = gridB?.let { snapWithin(it, rawIn, least, most, m.beatMagnet, m.barMagnet) }
+                                ?: rawIn.coerceIn(least, most)
                             if (clamped != m.inCueSec) {
                                 if (clamped != lastSnapped && snapped != rawIn) onSnapNow()
                                 lastSnapped = clamped
@@ -1101,7 +1087,11 @@ private fun MixGraph(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${mix.bars} bars", fontSize = 15.sp, color = Color.White)
+                    Text(
+                        // Some of Automix's blends are timed in seconds rather than bars.
+                        if (mix.seconds > 0.0) "%.1f s".format(mix.seconds) else "${mix.bars} bars",
+                        fontSize = 15.sp, color = Color.White,
+                    )
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(expanded = barsMenu, onDismissRequest = { onBarsMenu(false) }) {
@@ -1110,7 +1100,7 @@ private fun MixGraph(
                             text = { Text("$bars bars") },
                             onClick = {
                                 onBarsMenu(false)
-                                onChangeNow(currentMix.copy(bars = bars))
+                                onChangeNow(currentMix.copy(bars = bars, seconds = 0.0))
                             },
                         )
                     }
@@ -1194,6 +1184,24 @@ private fun snapTime(grid: BeatGrid, seconds: Double, beatMagnet: Boolean, barMa
     else -> seconds
 }
 
+/** [snapTime] kept inside [least]..[most]: at a limit the magnet takes the last beat inside it, not the limit itself. */
+private fun snapWithin(grid: BeatGrid, seconds: Double, least: Double, most: Double, beatMagnet: Boolean, barMagnet: Boolean): Double {
+    val snapped = snapTime(grid, seconds, beatMagnet, barMagnet)
+    if (snapped >= least && snapped <= most) return snapped
+    val limit = snapped.coerceIn(least, most)
+    if (!beatMagnet && !barMagnet) return limit
+    val step = if (barMagnet) grid.barSec else grid.beatSec
+    var on = snapTime(grid, limit, beatMagnet, barMagnet)
+    if (on < least) on += step else if (on > most) on -= step
+    return if (on >= least && on <= most) on else limit
+}
+
+/** Both songs moved onto their own beat (or bar) line, whichever magnet is on. */
+private fun onGrid(mix: ManualMix, gridA: BeatGrid?, gridB: BeatGrid?): ManualMix = mix.copy(
+    outStartSec = gridA?.let { snapTime(it, mix.outStartSec, mix.beatMagnet, mix.barMagnet) }?.coerceAtLeast(0.0) ?: mix.outStartSec,
+    inCueSec = gridB?.let { snapTime(it, mix.inCueSec, mix.beatMagnet, mix.barMagnet) } ?: mix.inCueSec,
+)
+
 /** One step of the cursor: carried on by the clock while the song plays, and drawn gently toward what the player says. */
 private fun glide(shown: Double, measured: Double, playing: Boolean, dtSeconds: Double): Double {
     val carried = if (playing) shown + dtSeconds else shown
@@ -1215,7 +1223,6 @@ private fun DrawScope.drawGraph(
     if (g.width <= 0f) return
     val columnStep = 1.dp.toPx()
     val rate = mix.incomingRate
-    val loopLen = mix.loopBeats * mix.beatSec
 
     // The window itself, behind the waveforms' bright part.
     drawRoundRect(
@@ -1277,11 +1284,7 @@ private fun DrawScope.drawGraph(
         wave = waveA,
         colors = colorsA,
         grid = gridA,
-        // With a loop, the blend shows the looped beats copied one after another: the outgoing song is that much longer.
-        timeAt = { x ->
-            val into = ((x - g.left) / g.pxPerSec).toDouble()
-            if (loopLen > 0.0 && into >= 0.0) mix.outStartSec + into % loopLen else mix.outStartSec + into
-        },
+        timeAt = { x -> mix.outStartSec + ((x - g.left) / g.pxPerSec).toDouble() },
         secondsPerColumn = columnStep / g.pxPerSec.toDouble(),
         windowStartSec = mix.outStartSec,
         windowEndSec = mix.outStartSec + mix.lengthSec,
@@ -1298,22 +1301,6 @@ private fun DrawScope.drawGraph(
         windowEndSec = mix.inCueSec + mix.lengthSec * rate,
         toWall = { t -> g.left + ((t - mix.inCueSec) / rate * g.pxPerSec).toFloat() },
     )
-
-    // Where each copy of the loop begins.
-    if (loopLen > 0.0) {
-        var k = 0
-        while (k < 256) {
-            val x = g.left + (k * loopLen * g.pxPerSec).toFloat()
-            if (x >= g.right) break
-            drawLine(
-                Color(0xFFFF9F0A),
-                Offset(x, g.topDeckTop + g.deckHeight * 0.1f),
-                Offset(x, g.topDeckTop + g.deckHeight * 0.9f),
-                strokeWidth = if (k == 0) 3.dp.toPx() else 1.5.dp.toPx(),
-            )
-            k++
-        }
-    }
 
     // Lanes. The volume lanes are always there; the others only when they do something.
     Lane.values().forEach { lane ->
@@ -1554,8 +1541,7 @@ internal const val VIEW_LEAD_FRACTION = 0.17 / (0.83 - 0.17)
 /** The audition is started at least this long before the blend, so the engine has time to arm it. */
 private const val MIN_PRE_BLEND_SECONDS = 0.75
 
-/** A loop is built before it plays; the audition starts this long before the blend so that it can be. */
-private const val LOOP_PREVIEW_LEAD_SECONDS = 9.0
+
 
 /**
  * A song's header, folding away as [fold] goes from 0 to 1: it gets shorter and fainter, and what is under it

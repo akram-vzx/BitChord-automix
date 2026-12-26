@@ -1,100 +1,69 @@
 package com.music.bitchord.mixed
 
 import com.music.bitchord.data.model.Song
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 
 /**
- * The "No mix" → "Mixing" → "Auto" step.
+ * Keeps every pair of neighbouring songs mixed, the way normal playback keeps the next pair planned: Automix
+ * analyses the two songs and makes the transition between them.
  *
- * Runs on its own scope, so leaving the page does not abandon a join half
- * built. Both songs are moved to the front of the analyser's line first — the
- * listener asked for this one — and the join is only written if the two songs
- * still sit next to each other when it is done and nobody has made one by hand
- * in the meantime.
+ * A song is only analysed when it has a neighbour to be mixed with, since Automix is about the join of two songs;
+ * one that is alone in its playlist waits for a second. A pair the listener cancelled, or whose mix they removed,
+ * is left alone until they ask for it.
  */
 object MixedBuilds {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val _inProgress = MutableStateFlow<Set<String>>(emptySet())
-    private val jobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-
-    /** Keys of the joins being built, as [key] makes them. */
-    val inProgress: StateFlow<Set<String>> = _inProgress.asStateFlow()
-
     private val _problems = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     /** A line for the listener when a join could not be built. */
     val problems: SharedFlow<String> = _problems.asSharedFlow()
 
-    fun key(playlistId: String, a: Song, b: Song) = "$playlistId|${MixedPlaylists.pairKey(a, b)}"
+    fun report(message: String) {
+        _problems.tryEmit(message)
+    }
 
-    fun start(playlistId: String, a: Song, b: Song) {
-        val key = key(playlistId, a, b)
-        if (key in _inProgress.value) return
-        _inProgress.value = _inProgress.value + key
-        jobs[key] = scope.launch {
-            try {
-                if (a.localUri == null || b.localUri == null) {
-                    _problems.tryEmit("Both songs have to finish downloading first.")
-                    return@launch
-                }
-                MixedAnalysis.prioritise(listOf(a, b))
-                val release = AutomixEffort.boost()
-                val measured = try {
-                    awaitMeasured(a, b)
-                } finally {
-                    release()
-                }
-                if (!measured) {
-                    _problems.tryEmit("Couldn't measure “${if (MixedAnalysis.analysisOf(a.videoId) == null) a.title else b.title}”.")
-                    return@launch
-                }
-                val mix = MixedBuilder.build(a, b, MixedPlaylists.get(playlistId)?.rateOf(a) ?: 1.0)
-                if (mix == null) {
-                    _problems.tryEmit("Couldn't build a mix for these two songs.")
-                    return@launch
-                }
-                val playlist = MixedPlaylists.get(playlistId) ?: return@launch
-                val stillNeighbours = playlist.songs.zipWithNext().any { it.first.videoId == a.videoId && it.second.videoId == b.videoId }
-                if (!stillNeighbours) return@launch
-                if (playlist.transitionBetween(a, b).state == MixState.MANUAL) return@launch
-                MixedPlaylists.setTransition(playlistId, a, b, MixTransition(MixState.AUTO, mix))
-            } finally {
-                jobs.remove(key)
-                _inProgress.value = _inProgress.value - key
+    /** Runs for as long as the app does: looks again whenever a playlist changes or a song's analysis lands. */
+    internal suspend fun watch() {
+        combine(MixedPlaylists.playlists, MixedAnalysis.revision) { playlists, _ -> playlists }
+            .conflate()
+            .collect { sync(it) }
+    }
+
+    private suspend fun sync(playlists: List<MixedPlaylist>) {
+        val wanted = LinkedHashMap<String, Song>()
+        playlists.forEach { playlist ->
+            MixedAnalysis.warm(playlist.songs)
+            playlist.songs.zipWithNext().forEach pair@{ (a, b) ->
+                if (a.localUri == null || b.localUri == null) return@pair
+                val join = playlist.transitionBetween(a, b)
+                if (join.state == MixState.NONE && MixedPlaylists.pairKey(a, b) in playlist.declined) return@pair
+                val first = MixedAnalysis.analysisOf(a.videoId)
+                val second = MixedAnalysis.analysisOf(b.videoId)
+                if (first == null) wanted[a.videoId] = a
+                if (second == null) wanted[b.videoId] = b
+                if (first == null || second == null) return@pair
+                // Nothing yet, or an "Auto" from before it was Automix's own.
+                val stale = join.state == MixState.AUTO && join.mix?.autoStyle.isNullOrEmpty()
+                if (join.state != MixState.NONE && !stale) return@pair
+                val mix = MixedBuilder.build(a, b) ?: return@pair
+                MixedPlaylists.setBuilt(playlist.id, a, b, mix)
             }
         }
+        MixedAnalysis.retain(wanted.keys)
+        MixedAnalysis.enqueue(wanted.values.toList())
     }
 
-    /** Stops waiting for a join: the listener changed their mind. */
-    fun cancel(key: String) {
-        jobs[key]?.cancel()
+    /** The listener asked for this pair: it goes to the front of the line, and a failed song is tried again. */
+    fun request(playlistId: String, a: Song, b: Song) {
+        MixedPlaylists.undecline(playlistId, a, b)
+        MixedAnalysis.prioritise(listOf(a, b))
     }
 
-    private suspend fun awaitMeasured(a: Song, b: Song): Boolean {
-        var waited = 0L
-        while (waited < MAX_WAIT_MS) {
-            val both = MixedAnalysis.isMeasured(a) && MixedAnalysis.isMeasured(b)
-            if (both) return true
-            val working = MixedAnalysis.working.value
-            val someoneWorking = a.videoId in working || b.videoId in working
-            if (!someoneWorking && waited > GRACE_MS) return false
-            delay(POLL_MS)
-            waited += POLL_MS
-        }
-        return false
+    /** Stops the analysing for this pair. Songs another pair still needs carry on for that one. */
+    fun cancel(playlistId: String, a: Song, b: Song) {
+        MixedPlaylists.setTransition(playlistId, a, b, MixTransition.NONE)
     }
-
-    private const val POLL_MS = 500L
-    private const val GRACE_MS = 3_000L
-    private const val MAX_WAIT_MS = 15 * 60_000L
 }

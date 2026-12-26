@@ -36,6 +36,8 @@ data class MixedPlaylist(
     val createdAt: Long = System.currentTimeMillis(),
     /** Songs whose speed was changed in this playlist: 1.1 plays it 10% faster. Absent means its own speed. */
     val speeds: Map<String, Double> = emptyMap(),
+    /** Pairs whose mix the listener cancelled or removed: nothing is analysed or built for them until asked. */
+    val declined: Set<String> = emptySet(),
 ) {
     fun rateOf(song: Song): Double = if (MixedSpeeds.ENABLED) speeds[song.videoId] ?: 1.0 else 1.0
 
@@ -78,6 +80,7 @@ object MixedPlaylists {
             Downloads.saved.collect { resolvePending() }
         }
         scope.launch { requestMissing() }
+        scope.launch { MixedBuilds.watch() }
     }
 
     // ---- playlists -------------------------------------------------------------
@@ -114,7 +117,6 @@ object MixedPlaylists {
         }
         update(id) { it.copy(songs = it.songs + prepared) }
         prepared.filter { it.localUri == null }.forEach { Downloads.enqueue(appContext, it) }
-        MixedAnalysis.enqueue(prepared.filter { it.localUri != null })
     }
 
     fun removeSong(id: String, index: Int) {
@@ -129,6 +131,7 @@ object MixedPlaylists {
             val trimmed = playlist.copy(
                 songs = playlist.songs.filterIndexed { i, _ -> i != index },
                 transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == gone } },
+                declined = playlist.declined.filterNot { key -> key.split(">").any { it == gone } }.toSet(),
             )
             pruned(trimmed)
         }
@@ -153,7 +156,26 @@ object MixedPlaylists {
         // MIXING is shown but never stored; "no mix" is the absence of an entry.
         if (transition.state == MixState.NONE) next.remove(key) else next[key] = transition
         forget(id, key)
-        playlist.copy(transitions = next)
+        // Taking a mix away is a choice that holds: it is not built again behind the listener's back.
+        val declined = if (transition.state == MixState.NONE) playlist.declined + key else playlist.declined - key
+        playlist.copy(transitions = next, declined = declined)
+    }
+
+    /** Lets a cancelled or removed pair be analysed and built again. */
+    fun undecline(id: String, from: Song, to: Song) {
+        val key = pairKey(from, to)
+        if (get(id)?.declined?.contains(key) != true) return
+        update(id) { it.copy(declined = it.declined - key) }
+    }
+
+    /** Stores Automix's mix for a pair, unless the pair has changed or been taken over by hand while it was made. */
+    internal fun setBuilt(id: String, from: Song, to: Song, mix: ManualMix) = update(id) { playlist ->
+        val key = pairKey(from, to)
+        val current = playlist.transitionBetween(from, to)
+        val open = current.state == MixState.NONE && key !in playlist.declined
+        val stale = current.state == MixState.AUTO && current.mix?.autoStyle.isNullOrEmpty()
+        if ((!open && !stale) || key !in adjacentKeys(playlist.songs)) playlist
+        else playlist.copy(transitions = playlist.transitions + (key to MixTransition(MixState.AUTO, mix)))
     }
 
     /**
@@ -227,7 +249,6 @@ object MixedPlaylists {
 
     /** Gives a downloaded file to every pending song that was waiting for it. */
     private fun resolvePending() {
-        val ready = ArrayList<Song>()
         mutate(persist = true) { lists ->
             lists.map { playlist ->
                 if (playlist.songs.none { it.localUri == null }) playlist
@@ -235,19 +256,17 @@ object MixedPlaylists {
                     songs = playlist.songs.map { song ->
                         if (song.localUri != null) song
                         else Downloads.verifiedSavedUri(song.videoId)?.let { uri ->
-                            song.copy(localUri = uri).also { ready += it }
+                            song.copy(localUri = uri)
                         } ?: song
                     },
                 )
             }
         }
-        if (ready.isNotEmpty()) MixedAnalysis.enqueue(ready)
     }
 
     /**
      * Songs whose file is gone — never downloaded here, or a backup restored on
-     * a phone that does not have them — are asked for again, and what is left
-     * is measured, one song at a time.
+     * a phone that does not have them — are asked for again.
      */
     private fun requestMissing() {
         refreshUris()
@@ -261,7 +280,6 @@ object MixedPlaylists {
             }
             missing.forEach { Downloads.enqueue(appContext, it.copy(localUri = null)) }
         }
-        MixedAnalysis.enqueue(songs.filter { it.localUri != null && missing.none { m -> m.videoId == it.videoId } })
     }
 
     /**
@@ -271,32 +289,6 @@ object MixedPlaylists {
      */
     fun currentUri(song: Song): String? =
         Downloads.verifiedSavedUri(song.videoId) ?: song.localUri?.takeUnless { Downloads.isMissingLocalFile(it) }
-
-    /** Everything the app keeps of [song]: its file, what was measured of it, and its place in every mixed playlist. */
-    suspend fun purgeSong(song: Song) {
-        Downloads.delete(appContext, song.videoId)
-        MixedAnalysis.forget(song.videoId)
-        mutate { lists ->
-            lists.map { playlist ->
-                playlist.copy(
-                    songs = playlist.songs.filterNot { it.videoId == song.videoId },
-                    transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == song.videoId } },
-                    speeds = playlist.speeds - song.videoId,
-                )
-            }
-        }
-    }
-
-    /** The file the downloads hold for [song] cannot be read: it is taken out, and the song is fetched again. */
-    suspend fun redownload(song: Song) {
-        Downloads.delete(appContext, song.videoId)
-        mutate { lists ->
-            lists.map { playlist ->
-                playlist.copy(songs = playlist.songs.map { s -> if (s.videoId == song.videoId) s.copy(localUri = null) else s })
-            }
-        }
-        Downloads.enqueue(appContext, song.copy(localUri = null))
-    }
 
     /** Songs remembered at an address the downloads no longer give are moved to the one they do. */
     fun refreshUris() {
@@ -339,18 +331,6 @@ object MixedPlaylists {
         }
     }
 
-    /** After a song was measured again: the joins around it are re-tuned, and the ones the app made are rebuilt. */
-    fun afterReanalysis(videoId: String) {
-        _playlists.value.filter { playlist -> playlist.songs.any { it.videoId == videoId } }.forEach { playlist ->
-            update(playlist.id) { retuned(it) }
-            val current = get(playlist.id) ?: return@forEach
-            current.songs.zipWithNext().forEach { (a, b) ->
-                if (a.videoId != videoId && b.videoId != videoId) return@forEach
-                if (current.transitionBetween(a, b).state == MixState.AUTO) MixedBuilds.start(playlist.id, a, b)
-            }
-        }
-    }
-
     /** Every join's tempo rate worked out again from the songs' tempi and the speeds they are given here. */
     private fun retuned(playlist: MixedPlaylist): MixedPlaylist {
         val joins = LinkedHashMap(playlist.transitions)
@@ -360,7 +340,9 @@ object MixedPlaylists {
             val mix = join.mix ?: return@forEach
             val first = MixedAnalysis.analysisOf(a.videoId) ?: return@forEach
             val second = MixedAnalysis.analysisOf(b.videoId) ?: return@forEach
-            joins[key] = join.copy(mix = MixedBuilder.withTempo(mix, first.bpm, second.bpm, playlist.rateOf(a)))
+            val outRate = playlist.rateOf(a)
+            val tuned = MixedBuilder.withTempo(mix, BeatGrid.of(first, outgoing = true).bpm * outRate, BeatGrid.of(second, outgoing = false).bpm)
+            joins[key] = join.copy(mix = tuned.copy(incomingRate = tuned.incomingRate / outRate))
         }
         return playlist.copy(transitions = joins)
     }
@@ -419,6 +401,7 @@ object MixedPlaylists {
                                 "speeds",
                                 JSONObject().also { s -> playlist.speeds.forEach { (videoId, rate) -> if (kotlin.math.abs(rate - 1.0) > 1e-4) s.put(videoId, rate) } },
                             )
+                            put("declined", JSONArray(playlist.declined.toList()))
                             put("songs", JSONArray().also { s -> playlist.songs.forEach { s.put(songJson(it)) } })
                             put(
                                 "transitions",
@@ -462,7 +445,8 @@ object MixedPlaylists {
                 }
                 val speeds = HashMap<String, Double>()
                 obj.optJSONObject("speeds")?.let { s -> s.keys().forEach { key -> speeds[key] = s.optDouble(key, 1.0) } }
-                pruned(MixedPlaylist(id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L), speeds))
+                val declined = obj.optJSONArray("declined")?.let { d -> (0 until d.length()).map { d.optString(it) }.toSet() }.orEmpty()
+                pruned(MixedPlaylist(id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L), speeds, declined))
             }
         }.getOrDefault(emptyList())
     }
