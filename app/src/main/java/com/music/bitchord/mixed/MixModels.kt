@@ -105,6 +105,7 @@ enum class MixTool(val label: String, val argb: Long) {
     EQ("EQ", 0xFFFFC21A),
     FILTER("Filter", 0xFFE070F0),
     EFFECTS("Effects", 0xFFEDEDED),
+    LOOPING("Looping", 0xFFFF9F0A),
 }
 
 /** Every automation lane a transition has, and the tool it belongs to. */
@@ -212,6 +213,16 @@ object PresetCatalog {
         fx("echo_quarter", "Fast echo", c(0f to 0f, 0.5f to 0f, 0.7f to 0.8f, 1f to 0.5f), 0.5f),
     )
 
+    /** The last beats of the outgoing song repeat through the whole blend: 1, 2, 4 or 8 of them. */
+    val looping: List<ToolPreset> = buildList {
+        add(ToolPreset("none", "None") { it.copy(loopBeats = 0) })
+        for (beats in intArrayOf(1, 2, 4, 8)) {
+            add(ToolPreset("beats-$beats", "$beats beat loop") { it.copy(loopBeats = beats) })
+        }
+    }
+
+    fun loopingIdOf(mix: ManualMix): String = if (mix.loopBeats > 0) "beats-${mix.loopBeats}" else "none"
+
     // "Custom" in a tool's list: every line where it does nothing, ready to be drawn. For the volume that is
     // both songs at full volume.
     private val customVolume = ToolPreset(CUSTOM, "Custom") { it.copy(volumeOut = Curve.constant(1f), volumeIn = Curve.constant(1f), volumeId = CUSTOM) }
@@ -219,12 +230,13 @@ object PresetCatalog {
     private val customFilter = ToolPreset(CUSTOM, "Custom") { it.copy(filterOut = CENTRE, filterIn = CENTRE, filterId = CUSTOM) }
     private val customEffects = ToolPreset(CUSTOM, "Custom") { it.copy(echoOut = SHUT, effectId = CUSTOM) }
 
-    /** Custom leads every list. */
+    /** Custom leads every list but Looping's. */
     fun list(tool: MixTool): List<ToolPreset> = when (tool) {
         MixTool.VOLUME -> listOf(customVolume) + volume
         MixTool.EQ -> listOf(customEq) + eq
         MixTool.FILTER -> listOf(customFilter) + filter
         MixTool.EFFECTS -> listOf(customEffects) + effects
+        MixTool.LOOPING -> looping
     }
 
     fun idOf(tool: MixTool, mix: ManualMix): String = when (tool) {
@@ -232,6 +244,7 @@ object PresetCatalog {
         MixTool.EQ -> mix.eqId
         MixTool.FILTER -> mix.filterId
         MixTool.EFFECTS -> mix.effectId
+        MixTool.LOOPING -> loopingIdOf(mix)
     }
 
     fun labelOf(tool: MixTool, mix: ManualMix): String {
@@ -249,7 +262,7 @@ object PresetCatalog {
     }
 
     /** The whole-mix chips. "auto" is handled by the editor, which re-runs the analyser's own plan. */
-    class Composite(val id: String, val label: String, val volume: String, val eq: String, val filter: String, val effect: String)
+    class Composite(val id: String, val label: String, val volume: String, val eq: String, val filter: String, val effect: String, val loop: String = "none")
 
     val composites: List<Composite> = listOf(
         Composite("fade", "Fade", "fade", "none", "none", "none"),
@@ -259,6 +272,7 @@ object PresetCatalog {
         Composite("cut", "Cut", "cut", "center", "none", "none"),
         Composite("echo", "Echo", "late_cut", "end", "none", "echo_34"),
         Composite("sweep", "Sweep", "blend", "center", "lp_in_hp_out", "none"),
+        Composite("loop", "Loop", "fade", "center", "none", "none", "beats-4"),
     )
 
     fun applyComposite(id: String, mix: ManualMix): ManualMix {
@@ -268,6 +282,7 @@ object PresetCatalog {
         next = applyTool(MixTool.EQ, comp.eq, next)
         next = applyTool(MixTool.FILTER, comp.filter, next)
         next = applyTool(MixTool.EFFECTS, comp.effect, next)
+        next = applyTool(MixTool.LOOPING, comp.loop, next)
         return next.copy(composite = id)
     }
 }
@@ -279,15 +294,18 @@ object PresetCatalog {
  * Times are on each song's own timeline: [outStartSec] is where on the
  * outgoing song the blend opens, [inCueSec] is where on the incoming song it
  * starts playing from. The blend lasts [bars] bars of the outgoing song's beat
- * ([beatSec]), or [seconds] when Automix chose a blend that is not counted in bars.
+ * ([beatSec]), or [seconds] when it is not counted in bars.
  *
- * [autoStyle] is the Automix style the mix came from, or empty. While the lines are Automix's own, that style is
- * what plays.
+ * [autoStyle] names the analysis engine an Auto mix was made with, or is empty.
  *
  * Every lane runs 0..1 across the blend. Volume lanes are gain. Bass lanes are
  * how much low end is left (1 = all). Low-pass and high-pass lanes are how open
  * that filter is (1 = off, nothing filtered). The echo lane is how much of the
  * outgoing song is sent into the echo.
+ *
+ * [loopBeats] > 0 hands the transition to the loop engine: the outgoing song's
+ * [loopBeats] beats from [outStartSec] repeat for the whole blend while the
+ * incoming song comes in on the same lanes.
  */
 data class ManualMix(
     val bars: Int = 4,
@@ -318,6 +336,8 @@ data class ManualMix(
     val seconds: Double = 0.0,
     /** The listener changed it: it is no longer exactly what Automix made. */
     val edited: Boolean = false,
+    /** 0 for none, else how many beats of the outgoing song, from [outStartSec], repeat through the blend. */
+    val loopBeats: Int = 0,
 ) {
     /** The four filter lanes the renderer reads, worked out from the two lines the editor draws. How open each filter is: 1 = off. */
     val lpOut: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { lowPassOpen(filterOut.at(it)) } }
@@ -326,6 +346,7 @@ data class ManualMix(
     val hpIn: Curve by lazy(LazyThreadSafetyMode.NONE) { Curve.sampled(64) { highPassOpen(filterIn.at(it)) } }
 
     val lengthSec: Double get() = if (seconds > 0.0) seconds else bars * 4 * beatSec
+    val usesLoops: Boolean get() = loopBeats > 0
     val hasEcho: Boolean get() = echoOut.points.any { it.y > 0.05f }
 
     fun curve(lane: Lane): Curve = when (lane) {
@@ -377,6 +398,7 @@ data class ManualMix(
         put("autoStyle", autoStyle)
         put("seconds", seconds)
         put("edited", edited)
+        put("loopBeats", loopBeats)
     }
 
     companion object {
@@ -427,6 +449,7 @@ data class ManualMix(
                 seconds = obj.optDouble("seconds", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
                 // A mix saved before this was kept was one the listener could have changed.
                 edited = obj.optBoolean("edited", true),
+                loopBeats = obj.optInt("loopBeats", 0).takeIf { it in intArrayOf(1, 2, 4, 8) } ?: 0,
             )
         }
     }

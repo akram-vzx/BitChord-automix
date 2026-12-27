@@ -168,12 +168,12 @@ object MixedPlaylists {
         update(id) { it.copy(declined = it.declined - key) }
     }
 
-    /** Stores Automix's mix for a pair, unless the pair has changed or been taken over by hand while it was made. */
+    /** Stores the Auto mix for a pair, unless the pair has changed or been taken over by hand while it was made. */
     internal fun setBuilt(id: String, from: Song, to: Song, mix: ManualMix) = update(id) { playlist ->
         val key = pairKey(from, to)
         val current = playlist.transitionBetween(from, to)
         val open = current.state == MixState.NONE && key !in playlist.declined
-        val stale = current.state == MixState.AUTO && current.mix?.autoStyle.isNullOrEmpty()
+        val stale = current.state == MixState.AUTO && current.mix?.autoStyle != MixedAnalysis.engine()
         if ((!open && !stale) || key !in adjacentKeys(playlist.songs)) playlist
         else playlist.copy(transitions = playlist.transitions + (key to MixTransition(MixState.AUTO, mix)))
     }

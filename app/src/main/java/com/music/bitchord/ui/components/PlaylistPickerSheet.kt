@@ -2,6 +2,9 @@ package com.music.bitchord.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -581,6 +584,7 @@ private fun NewPlaylistForm(
                         icon = Icons.Rounded.AutoAwesome,
                         label = "Mixed playlist",
                         selected = mixed,
+                        gold = true,
                         onClick = { mixed = !mixed },
                     )
                 }
@@ -708,8 +712,12 @@ private fun PrivacyPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    /** Written in the gold of the mixed playlists' own label, on the same dark ground so it shines in any theme. */
+    gold: Boolean = false,
 ) {
-    val content = if (selected) {
+    val content = if (gold) {
+        Color(0xFFFFC93D)
+    } else if (selected) {
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -718,12 +726,15 @@ private fun PrivacyPill(
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(
-                if (selected) {
+                if (gold) {
+                    Color(0xFF1C1C1E)
+                } else if (selected) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant
                 },
             )
+            .then(if (gold && selected) Modifier.border(1.5.dp, MixedGold, RoundedCornerShape(percent = 50)) else Modifier)
             .clickable(onClick = onClick)
             .padding(start = 11.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -737,8 +748,12 @@ private fun PrivacyPill(
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = content,
+            style = if (gold) {
+                MaterialTheme.typography.titleMedium.copy(brush = MixedGold, fontWeight = FontWeight.ExtraBold)
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
+            color = if (gold) Color.Unspecified else content,
         )
     }
 }

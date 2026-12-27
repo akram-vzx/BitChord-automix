@@ -15,6 +15,11 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** The gold mixed playlists are written in. */
+val MixedGold: Brush = Brush.linearGradient(
+    listOf(Color(0xFFFFE9A8), Color(0xFFFFC93D), Color(0xFFD99A1E), Color(0xFFFFE08A)),
+)
+
 /**
  * "Mixed", in gold, over a mixed playlist's artwork — the one thing that tells
  * it apart from an ordinary playlist at a glance.
@@ -23,9 +28,6 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun MixedGoldLabel(modifier: Modifier = Modifier, fontSize: TextUnit = 12.sp) {
-    val gold = Brush.linearGradient(
-        listOf(Color(0xFFFFE9A8), Color(0xFFFFC93D), Color(0xFFD99A1E), Color(0xFFFFE08A)),
-    )
     Box(
         modifier = modifier
             .padding(6.dp)
@@ -36,7 +38,7 @@ fun MixedGoldLabel(modifier: Modifier = Modifier, fontSize: TextUnit = 12.sp) {
         androidx.compose.material3.Text(
             text = "Mixed",
             style = TextStyle(
-                brush = gold,
+                brush = MixedGold,
                 fontSize = fontSize,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.6.sp,

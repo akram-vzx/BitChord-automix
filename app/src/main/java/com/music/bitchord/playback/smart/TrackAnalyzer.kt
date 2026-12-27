@@ -63,20 +63,7 @@ import java.util.Locale
  * plain fade.
  */
 @UnstableApi
-class TrackAnalyzer(
-    private val context: Context,
-    private val cache: AudioCache,
-    /**
-     * How hard this analyzer may work, when something other than the listener's Automix setting decides.
-     * Null — the playback service's — means the setting, as it always was.
-     */
-    private val effort: (() -> AutomixPerformanceMode)? = null,
-    /** Told how long each stage of a whole-track pass took. Null measures nothing. */
-    private val timing: ((String) -> Unit)? = null,
-) {
-
-    /** Milliseconds spent per kind of work over the model windows of one track. */
-    private class Spent(var decode: Long = 0L, var beats: Long = 0L, var vocals: Long = 0L)
+class TrackAnalyzer(private val context: Context, private val cache: AudioCache) {
 
     // The weights are downloaded rather than shipped; see [AutomixModels]. Until
     // they arrive, these throw, and the trackers answer with no evidence.
@@ -85,11 +72,11 @@ class TrackAnalyzer(
             java.io.File(context.filesDir, BeatTracker.RETIRED_MODEL_ASSET).delete()
             AutomixModels.path(AutomixModels.BEAT)
         },
-        inferenceThreads = { (effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads },
+        inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
     )
     private val vocals = VocalTracker(
         modelPath = { AutomixModels.path(AutomixModels.VOCALS) },
-        inferenceThreads = { (effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads },
+        inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
     )
 
     init {
@@ -258,27 +245,6 @@ class TrackAnalyzer(
      * block. Returns an empty analysis for anything not yet finished, which
      * [MixPlanner] reads as no evidence rather than as a failure.
      */
-    /** How far the whole-track pass of each track in flight has got, 0..1. */
-    private val stages = java.util.concurrent.ConcurrentHashMap<String, Float>()
-
-    /** Passes in flight that nobody wants the answer of any more; see [cancel]. */
-    private val cancelled: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** Drops a recorded failure, so the next [request] tries [trackId] again. */
-    fun forgetFailure(trackId: String) {
-        if (results[trackId]?.isUsable == false) results.remove(trackId)
-    }
-
-    /** How far the analysis of [trackId] has got, or null while none is running. Counted in stages, not in time. */
-    fun progressOf(trackId: String): Float? = stages[trackId]
-
-    /** Stops the pass in flight for [trackId] at its next stage. Nothing is recorded, so it can be asked for again. */
-    fun cancel(trackId: String) {
-        if (trackId in running) cancelled.add(trackId)
-    }
-
-    private fun abandoned(trackId: String): Boolean = stopped || trackId in cancelled
-
     fun analysisFor(trackId: String): TrackAnalysis = results[trackId] ?: TrackAnalysis(trackId = trackId)
 
     /**
@@ -344,8 +310,6 @@ class TrackAnalyzer(
         // a catalogue match on the network for a track the party will never
         // mix. See [stopped].
         if (stopped) return
-        // Asked for again while a cancelled pass is still winding down: it is wanted after all.
-        cancelled.remove(trackId)
         if (trackId in running) return
         // A track measured in an earlier session costs nothing to restore, so
         // only the work below waits for the phone to cool.
@@ -449,7 +413,7 @@ class TrackAnalyzer(
                 // Efficient mode yields to decoding and playback rather than
                 // competing for a core. Thread count remains the speed knob.
                 Process.setThreadPriority(
-                    if ((effort?.invoke() ?: AppSettings.automixPerformanceMode.value) == AutomixPerformanceMode.EFFICIENT) {
+                    if (AppSettings.automixPerformanceMode.value == AutomixPerformanceMode.EFFICIENT) {
                         Process.THREAD_PRIORITY_BACKGROUND
                     } else {
                         Process.THREAD_PRIORITY_DEFAULT
@@ -468,7 +432,7 @@ class TrackAnalyzer(
                 // started while the track ahead of it was being measured. Every
                 // task behind that one turns into this return, which drains the
                 // backlog without needing to reach into the executor's queue.
-                if (abandoned(trackId)) return@execute
+                if (stopped) return@execute
                 if (usableComplete) {
                     val outcome = analyze(trackId, analysisUri, durationSeconds)
                     val whole = outcome.analysis
@@ -532,8 +496,6 @@ class TrackAnalyzer(
                 }
             } finally {
                 running.remove(trackId)
-                stages.remove(trackId)
-                cancelled.remove(trackId)
                 // The session holds the model's arena and a parsed ONNX graph in native heap for
                 // as long as it is open, which a backgrounded music player cannot justify between
                 // transitions. Released the moment nothing is in flight; reloading costs under a
@@ -994,7 +956,7 @@ class TrackAnalyzer(
         effectiveDuration: Double,
     ): Structural {
         val structRate = TrackFeatures.sampleRate
-        val decoded = copy.open()?.use { AudioDecoder.decodeRegion(it, 0.0, effectiveDuration) { abandoned(trackId) } }
+        val decoded = copy.open()?.use { AudioDecoder.decodeRegion(it, 0.0, effectiveDuration) { stopped } }
             ?: return Structural(null)
         val (pcm, _) = decoded
 
@@ -1108,11 +1070,7 @@ class TrackAnalyzer(
         // held while the models ran, in a process that was reaching a 256 MB heap limit and had
         // died on it. Returning is what releases them — a `val` cannot be nulled, and a narrower
         // scope alone does not make ART treat one as dead.
-        stages[trackId] = STAGE_STARTED
-        val began = SystemClock.elapsedRealtime()
         val structural = structure(trackId, uri, copy, effectiveDuration)
-        val structureMs = SystemClock.elapsedRealtime() - began
-        val spent = timing?.let { Spent() }
         // A party started while Pass 1 was decoding. Dropped as "no result"
         // rather than as a failure — the track was never measured, so nothing
         // should be recorded against it and nothing should stop it being
@@ -1121,7 +1079,7 @@ class TrackAnalyzer(
         // Read *before* the two lines below, not after, because an abort comes
         // back from [structure] as a decode that produced nothing, and that is
         // exactly what those lines write a permanent "cannot be analysed" for.
-        if (abandoned(trackId)) return WholeTrack(null)
+        if (stopped) return WholeTrack(null)
         if (structural.decodedShort) return WholeTrack(null, decodedShort = true)
         val features = structural.features ?: return WholeTrack(empty(trackId, effectiveDuration))
 
@@ -1136,31 +1094,16 @@ class TrackAnalyzer(
         val headEnd = minOf(effectiveDuration, HEAD_MODEL_WINDOWS * span - (HEAD_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS)
         val tailStart = max(0.0, effectiveDuration - (TAIL_MODEL_WINDOWS * span - (TAIL_MODEL_WINDOWS - 1) * WINDOW_OVERLAP_SECONDS))
         val regions = ArrayList<Region>()
-        val windows = modelWindows(headEnd, tailStart, effectiveDuration, span)
-        stages[trackId] = STAGE_STRUCTURE
-        for ((index, window) in windows.withIndex()) {
-            val (from, to) = window
+        for ((from, to) in modelWindows(headEnd, tailStart, effectiveDuration, span)) {
             // Checked between windows: an abort leaves a window missing, which
             // is indistinguishable from one the models found nothing in — and
             // that would be published, and persisted, with the DSP estimate
             // standing in. A result assembled out of a half-finished analysis
             // is worse than none.
-            if (abandoned(trackId)) return WholeTrack(null)
-            region(openSource, from, to, features, spent = spent)?.let(regions::add)
-            stages[trackId] = STAGE_STRUCTURE + (STAGE_WINDOWS - STAGE_STRUCTURE) * (index + 1) / windows.size
+            if (stopped) return WholeTrack(null)
+            region(openSource, from, to, features)?.let(regions::add)
         }
-        if (abandoned(trackId)) return WholeTrack(null)
-
-        if (spent != null) {
-            fun s(ms: Long) = "%.1f".format(Locale.ROOT, ms / 1000.0)
-            timing?.invoke(
-                "timing $trackId: song=${effectiveDuration.toInt()}s " +
-                    "threads=${(effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads} " +
-                    "windows=${windows.size} | dsp=${s(structureMs)}s decode=${s(spent.decode)}s " +
-                    "beat_this=${s(spent.beats)}s open_unmix=${s(spent.vocals)}s | " +
-                    "total=${s(SystemClock.elapsedRealtime() - began)}s",
-            )
-        }
+        if (stopped) return WholeTrack(null)
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1339,6 +1282,49 @@ class TrackAnalyzer(
     )
 
     /**
+     * Stereo audio of [fromSeconds]..[toSeconds] of [trackId] at [sampleRate],
+     * for a loop mix deck, read off the copy analysis measured (so the deck's
+     * loop is cut from the same audio its downbeats were found in). Null for a
+     * source-backed track: its analysis reads a matched YouTube recording, not
+     * what the player plays, and a deck spliced in from another master would
+     * land off the song it takes over from. Blocking — call it off the main
+     * thread.
+     */
+    fun loopRegion(
+        trackId: String,
+        uri: Uri,
+        durationSeconds: Double,
+        fromSeconds: Double,
+        toSeconds: Double,
+        sampleRate: Int,
+    ): com.music.bitchord.playback.loopmix.LoopRegion? {
+        if (uri.getQueryParameter("v") == null && uri.authority == "source") return null
+        val began = SystemClock.elapsedRealtime()
+        val copy = runCatching { copyToRead(trackId, uri, durationSeconds) }.getOrNull() ?: return null
+        val (stereo, start) = copy.open()?.use { source ->
+            AudioDecoder.decodeRegionStereo(source, max(0.0, fromSeconds), toSeconds) { stopped }
+        } ?: return null
+        if (stereo.left.isEmpty()) return null
+        val rate = sampleRate.toDouble()
+        val left: FloatArray
+        val right: FloatArray
+        if (abs(stereo.sampleRate - rate) > 0.5) {
+            left = MelSpectrogram.resample(stereo.left, stereo.sampleRate, rate) ?: return null
+            right = MelSpectrogram.resample(stereo.right, stereo.sampleRate, rate) ?: return null
+        } else {
+            left = stereo.left
+            right = stereo.right
+        }
+        Log.d(
+            TAG,
+            "Loop region $trackId from ${copy.key}: asked ${"%.2f".format(Locale.ROOT, fromSeconds)}s, " +
+                "got ${"%.3f".format(Locale.ROOT, start)}s + ${"%.2f".format(Locale.ROOT, left.size / rate)}s " +
+                "at ${stereo.sampleRate.toInt()}->$sampleRate Hz in ${SystemClock.elapsedRealtime() - began}ms",
+        )
+        return com.music.bitchord.playback.loopmix.LoopRegion(left, right, start)
+    }
+
+    /**
      * Decodes one stereo region and runs both models over it, returning only their results.
      *
      * The point of the function boundary is the audio: the stereo buffer, its mono mix and the
@@ -1358,13 +1344,7 @@ class TrackAnalyzer(
         endSeconds: Double,
         features: TrackFeatures.Features?,
         deriveFeatures: Boolean = false,
-        spent: Spent? = null,
     ): Region? {
-        var mark = SystemClock.elapsedRealtime()
-        fun lap(): Long {
-            val now = SystemClock.elapsedRealtime()
-            return (now - mark).also { mark = now }
-        }
         val decoded = openSource()?.use { AudioDecoder.decodeRegionStereo(it, startSeconds, endSeconds) { stopped } }
             ?: run {
                 // The two ways this comes back empty mean opposite things and
@@ -1392,15 +1372,10 @@ class TrackAnalyzer(
         // process was dying. Same reasoning [derived] already had, one level further out.
         val inputs = regionInputs(stereo, seconds, deriveFeatures)
 
-        spent?.let { it.decode += lap() }
         val vocalValues = if (features != null) vocalValues(stereo) else null
-        val mask = if (features != null && vocalValues != null) vocalMask(vocalValues, features, actualStart) else null
-        spent?.let { it.vocals += lap() }
-        val grid = inputs.forModel?.let { tracker.track(it, offsetSeconds = actualStart) }
-        spent?.let { it.beats += lap() }
         return Region(
-            grid = grid,
-            vocalMask = mask,
+            grid = inputs.forModel?.let { tracker.track(it, offsetSeconds = actualStart) },
+            vocalMask = if (features != null && vocalValues != null) vocalMask(vocalValues, features, actualStart) else null,
             seconds = seconds,
             features = inputs.derived,
             start = actualStart,
@@ -1597,11 +1572,6 @@ class TrackAnalyzer(
 
     private companion object {
         const val TAG = "BitChordTrackAnalyzer"
-
-        /** Where [progressOf] stands as each stage of a whole-track pass is done. */
-        const val STAGE_STARTED = 0.03f
-        const val STAGE_STRUCTURE = 0.25f
-        const val STAGE_WINDOWS = 0.98f
 
         /**
          * What an unmeasured instant reads as. Below the policy's VOCAL_ACTIVE_THRESHOLD by

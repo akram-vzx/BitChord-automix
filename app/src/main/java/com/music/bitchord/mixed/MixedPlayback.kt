@@ -1,14 +1,19 @@
 package com.music.bitchord.mixed
 
+import com.music.bitchord.playback.loopmix.LoopMixRenderer
+import com.music.bitchord.playback.smart.LoopMix
 import com.music.bitchord.playback.smart.MAX_ECHO_SECONDS
 import com.music.bitchord.playback.smart.MixKey
 import com.music.bitchord.playback.smart.MixLane
 import com.music.bitchord.playback.smart.MixStyle
 import com.music.bitchord.playback.smart.MixStyleId
-import com.music.bitchord.playback.smart.MixStyles
+import com.music.bitchord.playback.smart.TrackAnalysis
 import com.music.bitchord.playback.smart.TransitionPlan
 import com.music.bitchord.playback.smart.TransitionStyle
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -27,7 +32,14 @@ class MixedJoin(val playlistId: String, val transition: MixTransition)
 object MixedPlayback {
     @Volatile private var active: String? = null
 
-    private var releaseBoost: (() -> Unit)? = null
+    private val _loopNote = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Why the last loop could not be played on this output, or null when it could (or none was asked for). */
+    val loopNote: kotlinx.coroutines.flow.StateFlow<String?> = _loopNote
+
+    fun noteLoop(why: String?) {
+        _loopNote.value = why
+    }
 
     /** Called by the mixed playlist's page when it starts playing, and with null by anything that ends that. */
     @Synchronized
@@ -35,10 +47,6 @@ object MixedPlayback {
         if (active == playlistId) return
         active = playlistId
         MixedSpeeds.load(playlistId?.let { MixedPlaylists.get(it) })
-        releaseBoost?.invoke()
-        // Playing a mixed playlist runs the analyser at full effort, so the next
-        // songs are measured in time; it is given back when playback moves on.
-        releaseBoost = if (playlistId != null) AutomixEffort.boost() else null
     }
 
     fun activeId(): String? = active
@@ -70,12 +78,10 @@ object MixedPlayback {
 
     /** A mix as the engine plays it. */
     class Blend(
-        /** The lanes to ride: Automix's own style, or one drawn from the mix's curves. */
+        /** The lanes to ride, drawn from the mix's curves. */
         val style: MixStyle,
-        /** The listener changed it: it is timed and held as drawn, not as Automix would. */
+        /** The listener changed it: it is timed and held as drawn. */
         val byHand: Boolean,
-        /** Automix's own style, for the engine's marker and stats: false for lanes drawn from curves. */
-        val own: Boolean,
         /** Where on the outgoing song the blend opens, how long it runs, and where the incoming one starts from. */
         val start: Double,
         val length: Double,
@@ -96,24 +102,6 @@ object MixedPlayback {
         val length = min(full, max(0.5, outgoingDurationSec - start))
         val rate = if (mix.tempoMatch) mix.incomingRate.coerceIn(0.5, 2.0) else 1.0
 
-        // Untouched lines, on the tempo setting Automix chose: play Automix's own style, exactly.
-        val own = MixStyleId.of(mix.autoStyle)?.let { MixStyles[it] }
-        val ownCue = mix.inCueSec + (own?.inStartsAt ?: 0.0) * full * rate
-        if (own != null && mix.composite == ManualMix.AUTO && mix.tempoMatch == own.beatMatched && ownCue > -0.01) {
-            val counted = own.onGrid && mix.seconds <= 0.0
-            return Blend(
-                style = own,
-                byHand = mix.edited,
-                own = true,
-                start = start,
-                length = length,
-                cue = max(0.0, ownCue),
-                rate = rate,
-                beatSec = if (counted) mix.beatSec else 0.0,
-                echoSeconds = if (own.echoes && counted) echoOf(mix.beatSec) else 0.0,
-            )
-        }
-
         // The end of the outgoing song may fall inside the blend: the lines are cut to what is left of it, so
         // what plays is what was drawn rather than all of it squeezed in.
         val drawn = if (length >= full - 1e-6) mix else cut(mix, (length / full).toFloat())
@@ -122,7 +110,6 @@ object MixedPlayback {
         return Blend(
             style = styleOf(drawn, if (length > 0.0) delay / length else 0.0),
             byHand = mix.edited,
-            own = false,
             start = start,
             length = length,
             cue = max(0.0, drawn.inCueSec),
@@ -155,7 +142,6 @@ object MixedPlayback {
 
     /** The mix's curves as a style the engine can ride, point for point. */
     private fun styleOf(mix: ManualMix, inStartsAt: Double): MixStyle {
-        val source = MixStyleId.of(mix.autoStyle)?.let { MixStyles[it] }
         fun side(volume: Curve, bass: Curve, filter: Curve, outgoing: Boolean): Map<MixLane, List<MixKey>> = buildMap {
             put(MixLane.GAIN, keys(volume) { it.toDouble() })
             put(MixLane.LOW, keys(bass) { (1.0 - it) * HAND_BASS_DB })
@@ -164,17 +150,10 @@ object MixedPlayback {
             val line = withMiddle(filter)
             put(MixLane.HP, keys(line) { FilterScale.highPassHz(highPassOpen(it).toDouble()) })
             put(MixLane.LP, keys(line) { FilterScale.lowPassHz(lowPassOpen(it).toDouble()) })
-            // The editor has no lines for these two: they stay as the style the mix came from had them.
-            // A preset EQ is the whole EQ, so they go.
-            val drawnEq = mix.eqId == ManualMix.AUTO || mix.eqId == PresetCatalog.CUSTOM
-            val kept = if (!drawnEq) null else if (outgoing) source?.out else source?.into
-            kept?.get(MixLane.MID)?.let { put(MixLane.MID, it) }
-            kept?.get(MixLane.HIGH)?.let { put(MixLane.HIGH, it) }
             if (outgoing && mix.hasEcho) put(MixLane.ECHO, echoKeys(mix.echoOut))
         }
-        val id = source?.id?.takeIf { it != MixStyleId.SEAM && it != MixStyleId.CROSSFADE } ?: MixStyleId.BASS_SWAP
         return MixStyle(
-            id = id,
+            id = MixStyleId.BASS_SWAP,
             name = "mixed playlist",
             beatMatched = mix.tempoMatch,
             onGrid = true,
@@ -228,15 +207,13 @@ object MixedPlayback {
     /** The engine's plan for [blend]. */
     fun planFor(blend: Blend): TransitionPlan {
         val style = blend.style
-        val seam = blend.own && style.id == MixStyleId.SEAM
         return TransitionPlan(
-            markerVisible = !seam,
+            markerVisible = true,
             reason = "mixed playlist: ${style.name}",
             transitionStart = blend.start,
             transitionEnd = blend.start + blend.length,
             fadeSeconds = blend.length,
             transitionStyle = when {
-                seam -> TransitionStyle.GAPLESS
                 style.beatMatched -> TransitionStyle.DJ_BLEND
                 style.onGrid -> TransitionStyle.DJ_FILTER
                 else -> TransitionStyle.EQUAL_POWER
@@ -253,4 +230,101 @@ object MixedPlayback {
             inStartFraction = style.inStartsAt,
         )
     }
+
+    /**
+     * The loop engine's plan for a mix with a loop: the outgoing song's
+     * [ManualMix.loopBeats] beats from the start of the blend repeat all the way
+     * through it, while the incoming song plays straight on from its cue.
+     *
+     * The engine's clock counts in beats, so a loop of 1, 2, 4 or 8 of them is
+     * just a [LoopMix.Pick] of that many beats; and the blend becomes one
+     * continuous tempo ramp from the outgoing song's tempo to the incoming one's
+     * (no loop of its own to enter, no exit to settle in). That ramp is also why a
+     * loop always lines the two songs up, whatever the Beatmatching switch says:
+     * both decks run on a single grid.
+     */
+    fun loopPlanFor(
+        mix: ManualMix,
+        outgoing: TrackAnalysis,
+        incoming: TrackAnalysis,
+        outgoingDurationSec: Double,
+        incomingDurationSec: Double,
+    ): LoopMix.Plan? {
+        if (!mix.usesLoops) return null
+        val outBeat = mix.beatSec
+        // Counted on the grid the playlist measured, when it has one, not on the player's own analysis.
+        val inBeat = BeatGrid.of(MixedAnalysis.analysisOf(incoming.trackId) ?: incoming, outgoing = false).beatSec
+        if (outBeat <= 0.0 || inBeat <= 0.0) return null
+
+        val bars = mix.bars.coerceAtLeast(1)
+        val totalBeats = bars * 4
+        val outStart = mix.outStartSec.coerceAtLeast(0.0)
+        val outEnd = outStart + mix.loopBeats * outBeat
+        val inStart = mix.inCueSec.coerceAtLeast(0.0)
+
+        val outBpm = 60.0 / outBeat
+        val inBpm = 60.0 / inBeat
+        val fold = doubleArrayOf(1.0, 2.0, 0.5).minByOrNull { abs(ln(inBpm / it / outBpm)) } ?: 1.0
+        val inBeats = (totalBeats * fold).roundToInt().coerceAtLeast(1)
+        val inEnd = inStart + inBeats * inBeat
+        // A loop or a blend that would run off the end of its song is not played. The incoming song's length may
+        // not be known yet — its player is not prepared — and that is not a reason to refuse: unknown is not short.
+        val outTooShort = outEnd > outgoingDurationSec - 0.25
+        val inTooShort = incomingDurationSec > 0.0 && inEnd + LOOP_TAIL_SECONDS > incomingDurationSec
+        if (outTooShort || inTooShort) {
+            com.music.bitchord.data.TrackLog.d("BitChordMixed", "loop plan refused: ${if (outTooShort) "the loop would run off the outgoing song" else "the blend would run off the incoming song"}")
+            return null
+        }
+
+        return LoopMix.Plan(
+            out = LoopMix.Pick(outStart, outEnd, (mix.loopBeats / 4).coerceAtLeast(1), outBeat, outBpm, 0.0, LoopMix.Check.MASK, mix.loopBeats),
+            inn = LoopMix.Pick(inStart, inEnd, (inBeats / 4).coerceAtLeast(1), inBeat, inBpm, 0.0, LoopMix.Check.MASK, inBeats),
+            fold = fold,
+            enterBars = 0,
+            rampBars = bars,
+            exitBars = 0,
+            totalBars = bars,
+        )
+    }
+
+    /**
+     * The renderer's gain, bass and high-pass envelopes drawn from the mix's own
+     * lanes, so a loop mix follows the same Volume, EQ and Filter the editor
+     * shows. Each lane is read at sixteen points across the blend, placed on the
+     * clock's beats so they stay right through the tempo ramp.
+     *
+     * The renderer has no low-pass or echo, so those two lanes are silent in a
+     * loop mix.
+     */
+    fun shapeFor(mix: ManualMix): (LoopMixRenderer, LoopMix.Clock) -> Unit = { renderer, clock ->
+        val steps = 16
+        val beats = clock.beats
+        fun timeAt(fraction: Float): Double {
+            val beat = (fraction * beats).toDouble()
+            val index = beat.toInt().coerceIn(0, beats - 1)
+            val into = beat - index
+            return clock.beatTimes[index] + (clock.beatTimes[index + 1] - clock.beatTimes[index]) * into
+        }
+        val times = DoubleArray(steps + 1) { timeAt(it / steps.toFloat()) }
+        fun sampled(curve: Curve, f: (Float) -> Float) = FloatArray(steps + 1) { f(curve.at(it / steps.toFloat())) }
+        val handover = LoopMix.HANDOVER_SEC
+        val cut = LoopMix.BASS_CUT_DB.toFloat()
+        val highPassSpan = (LoopMix.HIGH_PASS_TO_HZ / LoopMix.HIGH_PASS_FROM_HZ)
+        fun highPass(open: Float): Float = (LoopMix.HIGH_PASS_FROM_HZ * highPassSpan.pow((1f - open).toDouble())).toFloat()
+
+        // Outgoing: rises out of the song's own sound over the handover, follows the lane, and is silent at the release.
+        val outGain = sampled(mix.volumeOut) { it }
+        renderer.setEnvelope(
+            LoopMixRenderer.OUT, LoopMixRenderer.KIND_GAIN,
+            doubleArrayOf(-handover) + times + doubleArrayOf(clock.releaseAt + 0.04),
+            floatArrayOf(0f) + outGain + floatArrayOf(0f),
+        )
+        renderer.setEnvelope(LoopMixRenderer.IN, LoopMixRenderer.KIND_GAIN, times, sampled(mix.volumeIn) { it })
+        renderer.setEnvelope(LoopMixRenderer.OUT, LoopMixRenderer.KIND_LOW_DB, times, sampled(mix.bassOut) { (1f - it) * cut })
+        renderer.setEnvelope(LoopMixRenderer.IN, LoopMixRenderer.KIND_LOW_DB, times, sampled(mix.bassIn) { (1f - it) * cut })
+        renderer.setEnvelope(LoopMixRenderer.OUT, LoopMixRenderer.KIND_HIGH_PASS_HZ, times, sampled(mix.hpOut) { highPass(it) }, exponential = true)
+        renderer.setEnvelope(LoopMixRenderer.IN, LoopMixRenderer.KIND_HIGH_PASS_HZ, times, sampled(mix.hpIn) { highPass(it) }, exponential = true)
+    }
+
+    private const val LOOP_TAIL_SECONDS = 3.0
 }

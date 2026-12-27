@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 
 /**
- * Keeps every pair of neighbouring songs mixed, the way normal playback keeps the next pair planned: Automix
- * analyses the two songs and makes the transition between them.
+ * Keeps every pair of neighbouring songs mixed: the two songs are analysed and the Auto transition between them
+ * is made.
  *
- * A song is only analysed when it has a neighbour to be mixed with, since Automix is about the join of two songs;
+ * A song is only analysed when it has a neighbour to be mixed with, since a mix is about the join of two songs;
  * one that is alone in its playlist waits for a second. A pair the listener cancelled, or whose mix they removed,
  * is left alone until they ask for it.
  */
@@ -45,8 +45,8 @@ object MixedBuilds {
                 if (first == null) wanted[a.videoId] = a
                 if (second == null) wanted[b.videoId] = b
                 if (first == null || second == null) return@pair
-                // Nothing yet, or an "Auto" from before it was Automix's own.
-                val stale = join.state == MixState.AUTO && join.mix?.autoStyle.isNullOrEmpty()
+                // Nothing yet, or an "Auto" made from the other engine's measurements.
+                val stale = join.state == MixState.AUTO && join.mix?.autoStyle != MixedAnalysis.engine()
                 if (join.state != MixState.NONE && !stale) return@pair
                 val mix = MixedBuilder.build(a, b) ?: return@pair
                 MixedPlaylists.setBuilt(playlist.id, a, b, mix)

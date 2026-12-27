@@ -75,6 +75,13 @@ class TransitionFilterProcessor : BaseAudioProcessor() {
     @Volatile
     var leadUs: Long = 0L
 
+    /**
+     * This sink's side of the loop mix. Carried here, on the processor that already trades roles
+     * with its player at every handoff, so the controller reaches the right sink by the same route
+     * as the filters. Idle unless a mixed playlist arms it.
+     */
+    val loop = com.music.bitchord.playback.loopmix.LoopMixPort()
+
     // ---- Three-band EQ ---------------------------------------------------------
     //
     // The mixer's bass, mid and treble knobs, in dB. Skipped outright while all

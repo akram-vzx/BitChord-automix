@@ -170,6 +170,7 @@ fun MixEditorScreen(
     val haptics = LocalHapticFeedback.current
     val playlists by MixedPlaylists.playlists.collectAsStateWithLifecycle()
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
+    val loopNote by MixedPlayback.loopNote.collectAsStateWithLifecycle()
 
     val stored = playlists.firstOrNull { it.id == playlistId }?.transitionBetween(from, to)
     val analysisA = MixedAnalysis.analysisOf(from.videoId)
@@ -321,10 +322,12 @@ fun MixEditorScreen(
 
     fun startFrom(requestedT: Double) {
         val m = mix ?: return
-        // The song can only be started before the blend: the engine arms it from there.
+        // The song can only be started before the blend: the engine arms it from there. A loop has to be built
+        // first, so it is started further back — the cursor waits at the left edge until the song gets there.
+        val wanted = if (m.usesLoops) min(requestedT, -LOOP_PREVIEW_LEAD_SECONDS) else requestedT
         // (A very short blend's view is shorter than the least the engine needs, so the floor is never above it.)
-        val earliest = -max(leadOf(m), MIN_PRE_BLEND_SECONDS)
-        val t = requestedT.coerceIn(earliest, -MIN_PRE_BLEND_SECONDS)
+        val earliest = -max(max(leadOf(m), MIN_PRE_BLEND_SECONDS), if (m.usesLoops) LOOP_PREVIEW_LEAD_SECONDS else 0.0)
+        val t = wanted.coerceIn(earliest, -MIN_PRE_BLEND_SECONDS)
         val positionSec = max(0.0, m.outStartSec + t)
         cursorT = positionSec - m.outStartSec
         resumeT = null
@@ -369,9 +372,12 @@ fun MixEditorScreen(
         if (transport != Transport.STOPPED && m != null) MixedPlayback.setPreview(from.videoId, to.videoId, m)
     }
 
-    // The cursor follows the playing song.
+    // The cursor follows the playing song. A loop mix is rendered apart from the player, whose own position
+    // no longer says where the blend is, so once the blend has begun the cursor runs on the clock instead.
     LaunchedEffect(transport) {
         if (transport != Transport.PLAYING) return@LaunchedEffect
+        var wallRef = 0L
+        var haveRef = false
         val began = SystemClock.elapsedRealtime()
         var lastNow = began
         var shown = if (cursorT.isNaN()) 0.0 else cursorT
@@ -386,8 +392,19 @@ fun MixEditorScreen(
             }
             when (id) {
                 from.videoId -> {
-                    shown = glide(shown, position / 1000.0 - m.outStartSec, playing, (now - lastNow) / 1000.0)
-                    cursorT = shown
+                    val into = position / 1000.0 - m.outStartSec
+                    if (m.usesLoops && into >= 0.0) {
+                        if (!haveRef) {
+                            wallRef = now - (into * 1000).toLong()
+                            haveRef = true
+                        }
+                        if (!playing) wallRef += now - lastNow
+                        cursorT = (now - wallRef) / 1000.0
+                    } else {
+                        haveRef = false
+                        shown = glide(shown, into, playing, (now - lastNow) / 1000.0)
+                        cursorT = shown
+                    }
                 }
                 to.videoId -> {
                     shown = glide(shown, (position / 1000.0 - m.inCueSec) / m.incomingRate.coerceAtLeast(0.1), playing, (now - lastNow) / 1000.0)
@@ -682,6 +699,14 @@ fun MixEditorScreen(
                 if (current.composite == PresetCatalog.CUSTOM) {
                     MixTool.values().forEach { tool ->
                         ToolRow(tool, toolName(tool, easterEggNames), PresetCatalog.labelOf(tool, current)) { sheetTool = tool }
+                        if (tool == MixTool.LOOPING && current.usesLoops && loopNote != null) {
+                            Text(
+                                "The loop can't play here: $loopNote. This blend plays without it.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                            )
+                        }
                     }
                 }
                 BeatmatchRow(
@@ -729,11 +754,13 @@ fun MixEditorScreen(
                     Spacer(Modifier.width(12.dp))
                     Text(tool.label, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        sheetTool = null
-                        customTool = tool
-                        editingLane = lanesOf(tool).first()
-                    }) { Text("Customize", color = GREEN, fontWeight = FontWeight.SemiBold) }
+                    if (tool != MixTool.LOOPING) {
+                        TextButton(onClick = {
+                            sheetTool = null
+                            customTool = tool
+                            editingLane = lanesOf(tool).first()
+                        }) { Text("Customize", color = GREEN, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp))
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -749,6 +776,14 @@ fun MixEditorScreen(
                             Text(preset.label, fontSize = 18.sp, modifier = Modifier.weight(1f))
                             if (preset.id == selectedId) Icon(Icons.Rounded.Check, contentDescription = null, tint = GREEN)
                         }
+                    }
+                    if (tool == MixTool.LOOPING) {
+                        Text(
+                            "The first 1, 2, 4 or 8 beats of the blend on the outgoing song repeat all the way through it, so the song is that much longer in the mix. A loop locks the two songs to one tempo, and the renderer has no low pass or echo, so those two lines are silent while one plays.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -1223,6 +1258,7 @@ private fun DrawScope.drawGraph(
     if (g.width <= 0f) return
     val columnStep = 1.dp.toPx()
     val rate = mix.incomingRate
+    val loopLen = mix.loopBeats * mix.beatSec
 
     // The window itself, behind the waveforms' bright part.
     drawRoundRect(
@@ -1284,7 +1320,11 @@ private fun DrawScope.drawGraph(
         wave = waveA,
         colors = colorsA,
         grid = gridA,
-        timeAt = { x -> mix.outStartSec + ((x - g.left) / g.pxPerSec).toDouble() },
+        // With a loop, the blend shows the looped beats copied one after another: the outgoing song is that much longer.
+        timeAt = { x ->
+            val into = ((x - g.left) / g.pxPerSec).toDouble()
+            if (loopLen > 0.0 && into >= 0.0) mix.outStartSec + into % loopLen else mix.outStartSec + into
+        },
         secondsPerColumn = columnStep / g.pxPerSec.toDouble(),
         windowStartSec = mix.outStartSec,
         windowEndSec = mix.outStartSec + mix.lengthSec,
@@ -1301,6 +1341,22 @@ private fun DrawScope.drawGraph(
         windowEndSec = mix.inCueSec + mix.lengthSec * rate,
         toWall = { t -> g.left + ((t - mix.inCueSec) / rate * g.pxPerSec).toFloat() },
     )
+
+    // Where each copy of the loop begins.
+    if (loopLen > 0.0) {
+        var k = 0
+        while (k < 256) {
+            val x = g.left + (k * loopLen * g.pxPerSec).toFloat()
+            if (x >= g.right) break
+            drawLine(
+                Color(0xFFFF9F0A),
+                Offset(x, g.topDeckTop + g.deckHeight * 0.1f),
+                Offset(x, g.topDeckTop + g.deckHeight * 0.9f),
+                strokeWidth = if (k == 0) 3.dp.toPx() else 1.5.dp.toPx(),
+            )
+            k++
+        }
+    }
 
     // Lanes. The volume lanes are always there; the others only when they do something.
     Lane.values().forEach { lane ->
@@ -1541,8 +1597,8 @@ internal const val VIEW_LEAD_FRACTION = 0.17 / (0.83 - 0.17)
 /** The audition is started at least this long before the blend, so the engine has time to arm it. */
 private const val MIN_PRE_BLEND_SECONDS = 0.75
 
-
-
+/** A loop is built before it plays; the audition starts this long before the blend so that it can be. */
+private const val LOOP_PREVIEW_LEAD_SECONDS = 9.0
 /**
  * A song's header, folding away as [fold] goes from 0 to 1: it gets shorter and fainter, and what is under it
  * moves up. Read inside layout and drawing only, so folding does not recompose the page.

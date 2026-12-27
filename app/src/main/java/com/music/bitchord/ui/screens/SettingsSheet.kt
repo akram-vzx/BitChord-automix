@@ -326,6 +326,7 @@ fun SettingsScreen(
     val autoPlayOnBluetoothConnection by AppSettings.autoPlayOnBluetoothConnection.collectAsStateWithLifecycle()
     val showQueueHistory by AppSettings.showQueueHistory.collectAsStateWithLifecycle()
     val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
+    val mixedBeatThis by AppSettings.mixedBeatThis.collectAsStateWithLifecycle()
     val dontRepeatSuggestions by AppSettings.dontRepeatSuggestions.collectAsStateWithLifecycle()
     val preferMusicOnly by AppSettings.preferMusicOnly.collectAsStateWithLifecycle()
     val squareVideoThumbnails by AppSettings.squareVideoThumbnails.collectAsStateWithLifecycle()
@@ -2095,6 +2096,22 @@ fun SettingsScreen(
         // No footer: it only restated the stop-on-close row's own subtitle,
         // which sits four rows above it and says the same thing in fewer words.
         if (shows(SettingsCategory.MISCELLANEOUS)) SearchableSettingsGroup(search, header = stringResource(R.string.miscellaneous)) {
+            val beatThisTitle = "use automix engine for analyzing"
+            row(beatThisTitle, "mixed", "playlist", "beat", "essentia") {
+                SettingsRow(
+                    icon = SfIcons.AutoAwesome,
+                    title = beatThisTitle,
+                    titleLines = 2,
+                    subtitle = "uses \"beat this!\" Model instead of \"essensia\" for calculating beats in mixed playlist",
+                    trailing = {
+                        IosSwitch(
+                            checked = mixedBeatThis,
+                            onCheckedChange = AppSettings::setMixedBeatThis,
+                        )
+                    },
+                    onClick = { AppSettings.setMixedBeatThis(!mixedBeatThis) },
+                )
+            }
             val playNextOnSwipeTitle = stringResource(R.string.play_next_on_swipe)
             row(playNextOnSwipeTitle, "swipe", "queue") {
                 SettingsRow(
@@ -3129,6 +3146,7 @@ internal fun SettingsRow(
     iconContent: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    titleLines: Int = 1,
 ) {
     Row(
         modifier = Modifier
@@ -3163,7 +3181,7 @@ internal fun SettingsRow(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = titleLines,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (badge != null) {

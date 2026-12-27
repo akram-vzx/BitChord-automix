@@ -88,7 +88,6 @@ import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadState
 import com.music.bitchord.download.Downloads
-import com.music.bitchord.playback.smart.AutomixModels
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.ui.components.MixedGoldLabel
@@ -136,7 +135,6 @@ fun MixedPlaylistScreen(
     @Suppress("UNUSED_VARIABLE") val revision by MixedAnalysis.revision.collectAsStateWithLifecycle()
     val working by MixedAnalysis.working.collectAsStateWithLifecycle()
     val progress by MixedAnalysis.progress.collectAsStateWithLifecycle()
-    val models by AutomixModels.state.collectAsStateWithLifecycle()
     // Songs remembered at an address the downloads have moved on from are brought up to date when the page opens.
     LaunchedEffect(playlist.id) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MixedPlaylists.refreshUris() } }
     val downloads by Downloads.active.collectAsStateWithLifecycle()
@@ -352,9 +350,9 @@ fun MixedPlaylistScreen(
                     if (next != null) {
                         val transition = playlist.transitionBetween(song, next)
                         val mix = transition.mix
-                        // An "Auto" from before it was Automix's own is analysed again like a pair with no mix.
+                        // An "Auto" made from the other engine's measurements is analysed again like a pair with no mix.
                         val open = transition.state == MixState.NONE ||
-                            (transition.state == MixState.AUTO && mix?.autoStyle.isNullOrEmpty())
+                            (transition.state == MixState.AUTO && mix?.autoStyle != MixedAnalysis.engine())
                         val analysing = open && MixedPlaylists.pairKey(song, next) !in playlist.declined &&
                             (song.videoId in working || next.videoId in working)
                         JoinPill(
@@ -386,20 +384,14 @@ fun MixedPlaylistScreen(
         if (a == null || b == null || !neighbours || (from !in working && to !in working)) {
             LaunchedEffect(from, to) { watching = null }
         } else {
-            val downloading = models as? AutomixModels.State.Downloading
             fun done(song: Song): Float =
                 if (MixedAnalysis.analysisOf(song.videoId) != null) 1f else progress[song.videoId] ?: 0f
-            val fraction = downloading?.fraction?.toFloat() ?: ((done(a) + done(b)) / 2f)
+            val fraction = (done(a) + done(b)) / 2f
             MixedProgressAlert(
                 hazeState = hazeState,
                 title = "Analyzing",
-                line = (if (downloading != null) "Downloading the Automix models" else "Analyzing both songs") +
-                    " ${(fraction * 100).roundToInt()}%",
-                detail = if (MixedAnalysis.paused()) {
-                    "Paused while Karaoke or a listening party is on"
-                } else {
-                    "\u201c${a.title}\u201d \u2192 \u201c${b.title}\u201d"
-                },
+                line = "Analyzing both songs ${(fraction * 100).roundToInt()}%",
+                detail = "\u201c${a.title}\u201d \u2192 \u201c${b.title}\u201d",
                 cancelLabel = "Cancel",
                 onCancel = {
                     MixedBuilds.cancel(playlist.id, a, b)
@@ -427,9 +419,8 @@ fun MixedPlaylistScreen(
 
     editorPair?.let { (a, b) ->
         DisposableEffect(a.videoId, b.videoId) {
-            val release = AutomixEffort.boost()
             MixedAnalysis.prioritise(listOf(a, b))
-            onDispose { release() }
+            onDispose { }
         }
         MixEditorScreen(
             playlistId = playlist.id,
