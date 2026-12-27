@@ -19,6 +19,6 @@ object MixedAnalyzer {
 
     @Synchronized
     fun get(context: Context): TrackAnalyzer =
-        instance ?: TrackAnalyzer(context.applicationContext, AudioCache, effort = { AutomixEffort.effective() })
+        instance ?: TrackAnalyzer(context.applicationContext, AudioCache, effort = { AutomixEffort.effective() }, timing = ::logMixed)
             .also { instance = it }
 }

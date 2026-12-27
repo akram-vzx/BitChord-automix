@@ -71,7 +71,12 @@ class TrackAnalyzer(
      * Null — the playback service's — means the setting, as it always was.
      */
     private val effort: (() -> AutomixPerformanceMode)? = null,
+    /** Told how long each stage of a whole-track pass took. Null measures nothing. */
+    private val timing: ((String) -> Unit)? = null,
 ) {
+
+    /** Milliseconds spent per kind of work over the model windows of one track. */
+    private class Spent(var decode: Long = 0L, var beats: Long = 0L, var vocals: Long = 0L)
 
     // The weights are downloaded rather than shipped; see [AutomixModels]. Until
     // they arrive, these throw, and the trackers answer with no evidence.
@@ -1104,7 +1109,10 @@ class TrackAnalyzer(
         // died on it. Returning is what releases them — a `val` cannot be nulled, and a narrower
         // scope alone does not make ART treat one as dead.
         stages[trackId] = STAGE_STARTED
+        val began = SystemClock.elapsedRealtime()
         val structural = structure(trackId, uri, copy, effectiveDuration)
+        val structureMs = SystemClock.elapsedRealtime() - began
+        val spent = timing?.let { Spent() }
         // A party started while Pass 1 was decoding. Dropped as "no result"
         // rather than as a failure — the track was never measured, so nothing
         // should be recorded against it and nothing should stop it being
@@ -1138,10 +1146,21 @@ class TrackAnalyzer(
             // standing in. A result assembled out of a half-finished analysis
             // is worse than none.
             if (abandoned(trackId)) return WholeTrack(null)
-            region(openSource, from, to, features)?.let(regions::add)
+            region(openSource, from, to, features, spent = spent)?.let(regions::add)
             stages[trackId] = STAGE_STRUCTURE + (STAGE_WINDOWS - STAGE_STRUCTURE) * (index + 1) / windows.size
         }
         if (abandoned(trackId)) return WholeTrack(null)
+
+        if (spent != null) {
+            fun s(ms: Long) = "%.1f".format(Locale.ROOT, ms / 1000.0)
+            timing?.invoke(
+                "timing $trackId: song=${effectiveDuration.toInt()}s " +
+                    "threads=${(effort?.invoke() ?: AppSettings.automixPerformanceMode.value).inferenceThreads} " +
+                    "windows=${windows.size} | dsp=${s(structureMs)}s decode=${s(spent.decode)}s " +
+                    "beat_this=${s(spent.beats)}s open_unmix=${s(spent.vocals)}s | " +
+                    "total=${s(SystemClock.elapsedRealtime() - began)}s",
+            )
+        }
 
         val beats = seamBeats(regions)
         val headSide = beatSide(beats, 0.0, headEnd)
@@ -1339,7 +1358,13 @@ class TrackAnalyzer(
         endSeconds: Double,
         features: TrackFeatures.Features?,
         deriveFeatures: Boolean = false,
+        spent: Spent? = null,
     ): Region? {
+        var mark = SystemClock.elapsedRealtime()
+        fun lap(): Long {
+            val now = SystemClock.elapsedRealtime()
+            return (now - mark).also { mark = now }
+        }
         val decoded = openSource()?.use { AudioDecoder.decodeRegionStereo(it, startSeconds, endSeconds) { stopped } }
             ?: run {
                 // The two ways this comes back empty mean opposite things and
@@ -1367,10 +1392,15 @@ class TrackAnalyzer(
         // process was dying. Same reasoning [derived] already had, one level further out.
         val inputs = regionInputs(stereo, seconds, deriveFeatures)
 
+        spent?.let { it.decode += lap() }
         val vocalValues = if (features != null) vocalValues(stereo) else null
+        val mask = if (features != null && vocalValues != null) vocalMask(vocalValues, features, actualStart) else null
+        spent?.let { it.vocals += lap() }
+        val grid = inputs.forModel?.let { tracker.track(it, offsetSeconds = actualStart) }
+        spent?.let { it.beats += lap() }
         return Region(
-            grid = inputs.forModel?.let { tracker.track(it, offsetSeconds = actualStart) },
-            vocalMask = if (features != null && vocalValues != null) vocalMask(vocalValues, features, actualStart) else null,
+            grid = grid,
+            vocalMask = mask,
             seconds = seconds,
             features = inputs.derived,
             start = actualStart,
