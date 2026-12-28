@@ -607,9 +607,6 @@ object AppSettings {
     /** Swiping a song row plays it next instead of adding it to the end of the queue. */
     val swipeToPlayNext = MutableStateFlow(false)
 
-    /** Mixed playlists only: beats and downbeats come from the "beat this!" model rather than from essentia. */
-    val mixedBeatThis = MutableStateFlow(false)
-
     /** Once a song has been suggested or played this session, AutoPlay won't offer it again. */
     val dontRepeatSuggestions = MutableStateFlow(false)
 
@@ -1345,7 +1342,6 @@ object AppSettings {
         lyricsCardLogo.value = prefs.getBoolean(KEY_LYRICS_CARD_LOGO, true)
         showQueueHistory.value = prefs.getBoolean(KEY_SHOW_QUEUE_HISTORY, false)
         swipeToPlayNext.value = prefs.getBoolean(KEY_SWIPE_TO_PLAY_NEXT, false)
-        mixedBeatThis.value = prefs.getBoolean(KEY_MIXED_BEAT_THIS, false)
         dontRepeatSuggestions.value = prefs.getBoolean(KEY_DONT_REPEAT_SUGGESTIONS, false)
         preferMusicOnly.value = prefs.getBoolean(KEY_PREFER_MUSIC_ONLY, false)
         hideRecents.value = prefs.getBoolean(KEY_HIDE_RECENTS, false)
@@ -1924,11 +1920,6 @@ object AppSettings {
     fun setShowQueueHistory(value: Boolean) {
         showQueueHistory.value = value
         prefs.edit().putBoolean(KEY_SHOW_QUEUE_HISTORY, value).apply()
-    }
-
-    fun setMixedBeatThis(value: Boolean) {
-        mixedBeatThis.value = value
-        prefs.edit().putBoolean(KEY_MIXED_BEAT_THIS, value).apply()
     }
 
     fun setSwipeToPlayNext(value: Boolean) {
@@ -2919,7 +2910,6 @@ object AppSettings {
     private const val KEY_LYRICS_CARD_LOGO = "lyrics_card_logo"
     private const val KEY_SHOW_QUEUE_HISTORY = "show_queue_history"
     private const val KEY_SWIPE_TO_PLAY_NEXT = "swipe_to_play_next"
-    private const val KEY_MIXED_BEAT_THIS = "mixed_beat_this"
     private const val KEY_DONT_REPEAT_SUGGESTIONS = "dont_repeat_suggestions"
     private const val KEY_PREFER_MUSIC_ONLY = "prefer_music_only"
     private const val KEY_HIDE_RECENTS = "hide_recents"

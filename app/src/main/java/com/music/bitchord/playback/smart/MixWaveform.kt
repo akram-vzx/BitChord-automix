@@ -113,7 +113,7 @@ object MixWaveform {
      * overhead: a window three minutes into a song took seven seconds, nearly
      * all of it spent getting to the window rather than decoding it.
      */
-    private class BlockBuffered(private val source: MediaDataSource) : MediaDataSource() {
+    internal class BlockBuffered(private val source: MediaDataSource) : MediaDataSource() {
         private val blocks = object : LinkedHashMap<Long, ByteArray>(BLOCKS, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?) = size > BLOCKS
         }

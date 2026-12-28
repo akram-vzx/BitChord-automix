@@ -3619,6 +3619,28 @@ private fun BitChordApp(
                                         },
                                         host = remember { com.music.bitchord.mixed.MixedPreviewHost { controller } },
                                         hazeState = hazeState,
+                                        onOpenAlbum = { song ->
+                                            song.albumId?.let { id ->
+                                                viewModel.openDetail(id, song.albumName ?: song.title, song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+                                            }
+                                        },
+                                        onOpenArtist = { song ->
+                                            // One credit has one page; a collaboration is asked which.
+                                            val credited = song.openableArtists()
+                                            if (credited.size > 1) {
+                                                artistPickerTarget = song
+                                            } else {
+                                                credited.firstOrNull()?.let { only ->
+                                                    only.browseId?.let { id ->
+                                                        viewModel.openDetail(id, only.name, context.getString(R.string.artist), null, BrowseType.ARTIST)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onAddToPlaylist = { song ->
+                                            viewModel.loadPlaylists()
+                                            playlistTarget = song
+                                        },
                                     )
                                 } else DetailScreen(
                                     page = page,

@@ -440,9 +440,14 @@ fun MixEditorScreen(
     var folded by remember { mutableStateOf(0f) }
     // Two headers fold, so a finger's travel is shared between them: one header's height each way would move the page twice as far.
     val foldRange = headerPx * 2f
+    // Let go half way and the headers do not stay half way: they settle open or shut, the way a switch does.
+    // Only once the finger and the fling are both done, on the side: nothing of the scroll waits for it.
+    val settle = remember { object { var job: kotlinx.coroutines.Job? = null; var flung = 0f } }
     val foldConnection = remember(foldRange) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // A finger back on the list takes the headers back from whatever they were settling into.
+                if (source == NestedScrollSource.UserInput) settle.job?.cancel()
                 if (available.y < 0f && folded < 1f) {
                     val next = (folded - available.y / foldRange).coerceAtMost(1f)
                     val used = -(next - folded) * foldRange
@@ -462,20 +467,27 @@ fun MixEditorScreen(
                 return Offset.Zero
             }
 
-            // Let go half way and the headers do not stay half way: they settle open or shut, the way a switch does.
             override suspend fun onPreFling(available: Velocity): Velocity {
+                settle.flung = available.y
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (folded > 0f && folded < 1f) {
                     val target = when {
-                        available.y < -400f -> 1f
-                        available.y > 400f -> 0f
+                        settle.flung < -400f -> 1f
+                        settle.flung > 400f -> 0f
                         folded >= 0.5f -> 1f
                         else -> 0f
                     }
-                    androidx.compose.animation.core.animate(
-                        initialValue = folded,
-                        targetValue = target,
-                        animationSpec = androidx.compose.animation.core.tween(180),
-                    ) { value, _ -> folded = value }
+                    settle.job?.cancel()
+                    settle.job = scope.launch {
+                        androidx.compose.animation.core.animate(
+                            initialValue = folded,
+                            targetValue = target,
+                            animationSpec = androidx.compose.animation.core.tween(180),
+                        ) { value, _ -> folded = value }
+                    }
                 }
                 return Velocity.Zero
             }
@@ -887,6 +899,8 @@ private fun MixGraph(
         Modifier
             .fillMaxWidth()
             .height(GRAPH_HEIGHT)
+            // A layer of its own: while the headers fold, the graph is only moved, not drawn again.
+            .graphicsLayer {}
             .onSizeChanged { size = it },
     ) {
         val geometry = GraphGeometry(size.width.toFloat(), size.height.toFloat(), mix)
@@ -1438,11 +1452,11 @@ private fun ToolRow(tool: MixTool, name: String, value: String, onClick: () -> U
     ) {
         Box(Modifier.width(4.dp).height(24.dp).background(Color(tool.argb), RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(14.dp))
-        Text(name, fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(name, fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface)
         // The names run to the right edge, so every arrow stands in one column.
         Text(
             value,
-            fontSize = 18.sp,
+            fontSize = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -1468,7 +1482,7 @@ private fun BeatmatchRow(
     val switchColors = SwitchDefaults.colors(checkedTrackColor = GREEN, checkedThumbColor = Color.White)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("BPM match", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+            Text("BPM match", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
             Switch(checked = mix.tempoMatch, onCheckedChange = onBeatmatch, colors = switchColors)
         }
         val note = when {
@@ -1482,26 +1496,26 @@ private fun BeatmatchRow(
                 "The next song is ${if (percent >= 0) "sped up" else "slowed down"} ${"%.1f".format(abs(percent))}% to ${outBpm.roundToInt()} BPM."
             }
         }
-        Text(note, fontSize = 13.sp, color = dim, modifier = Modifier.padding(top = 4.dp))
+        Text(note, fontSize = 12.sp, color = dim, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Beat magnet", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+            Text("Beat magnet", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
             Switch(checked = mix.beatMagnet, onCheckedChange = onBeatMagnet, colors = switchColors)
         }
         Text(
             if (mix.beatMagnet) "Dragging snaps from beat to beat." else "Off: dragging doesn't snap to the beat.",
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             color = dim,
             modifier = Modifier.padding(top = 4.dp),
         )
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Bar magnet", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+            Text("Bar magnet", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
             Switch(checked = mix.barMagnet, onCheckedChange = onBarMagnet, colors = switchColors)
         }
         Text(
             if (mix.barMagnet) "Dragging snaps from bar line to bar line." else "Off: dragging doesn't snap to bar lines.",
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             color = dim,
             modifier = Modifier.padding(top = 4.dp),
         )
@@ -1615,7 +1629,11 @@ private fun HeaderSlot(fold: () -> Float, content: @Composable () -> Unit) {
                 layout(placeable.width, height) { placeable.placeRelative(0, 0) }
             }
             .clipToBounds()
-            .graphicsLayer { alpha = 1f - fold() },
+            .graphicsLayer {
+                alpha = 1f - fold()
+                // Faded as it is drawn, not through a picture of its own made again for every step of the fold.
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+            },
     ) { content() }
 }
 

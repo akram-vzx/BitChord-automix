@@ -102,12 +102,16 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * the CPU it can get to stay ahead of playback; a pass running beside it would
      * make it fall behind for a transition that cannot happen either.
      *
+     * And so does a mixed playlist being measured: two analyses side by side take about twice as long each.
+     * The songs playing are measured once it has finished.
+     *
      * Read fresh at every entry point and between the stages of a pass in
      * flight, rather than latched when the party starts, so joining one stops
      * the work already running instead of only the work not yet queued.
      */
     private val stopped: Boolean
-        get() = ListenTogether.state.value.inParty || AppSettings.karaokeEnabled.value
+        get() = ListenTogether.state.value.inParty || AppSettings.karaokeEnabled.value ||
+            com.music.bitchord.mixed.MixedAnalysis.busy
 
     /** The last thermal status the system reported; see [overheated]. */
     @Volatile private var thermalStatus = 0

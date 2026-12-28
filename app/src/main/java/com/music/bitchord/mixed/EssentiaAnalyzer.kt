@@ -18,6 +18,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.playback.smart.BeatTracker
 import com.music.bitchord.playback.smart.MelSpectrogram
+import com.music.bitchord.playback.smart.MixWaveform
 import com.music.bitchord.playback.smart.AudioDecoder
 import com.music.bitchord.playback.smart.LocalAudioSource
 import com.music.bitchord.playback.smart.TrackAnalysis
@@ -44,15 +45,13 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Measures a song's tempo, beat grid and key with essentia.js, which runs in a hidden WebView.
+ * Measures a song of a mixed playlist: its beats and downbeats with the small "beat this!" model (see
+ * [MixedModel]), then its tempo grid and key with essentia.js, which runs in a hidden WebView.
  *
  * The song is decoded here to mono PCM at 44.1 kHz and written to a temporary file; the page the WebView
  * loads (assets/essentia/analyze.js) asks for it a stretch at a time, so a three-minute song is never held
  * whole in memory on either side. Nothing is sent anywhere: the page, the WASM and the audio are all served
  * from inside the app to the WebView, under a made-up address.
- *
- * With "beat this!" switched on in Settings, the beats and downbeats come from that model instead (its small
- * version, shipped in the app) and essentia only fits the grid to them and hears the key.
  */
 object EssentiaAnalyzer {
     private const val RATE = 44_100
@@ -72,11 +71,6 @@ object EssentiaAnalyzer {
     /** One run of the model covers just under half a minute; the windows overlap and each keeps its middle. */
     private const val MODEL_WINDOW_SEC = 29.0
     private const val MODEL_HOP_SEC = 25.0
-    private const val SMALL_MODEL = "beat_this_small0.onnx"
-
-    /** Not named .onnx in the assets: the build leaves those out of the package (see app/build.gradle.kts). */
-    private const val SMALL_MODEL_ASSET = "beat_this_small0.bin"
-    private const val SMALL_MODEL_BYTES = 9_588_761L
 
     private var tracker: BeatTracker? = null
 
@@ -100,7 +94,7 @@ object EssentiaAnalyzer {
     }
 
     /** Null when the song could not be decoded, had no beats to find, or the measuring was cancelled. */
-    suspend fun analyze(context: Context, song: Song, durationHintSec: Double, beatThis: Boolean): TrackAnalysis? {
+    suspend fun analyze(context: Context, song: Song, durationHintSec: Double): TrackAnalysis? {
         val id = song.videoId
         val localUri = song.localUri ?: return null
         cancelled.remove(id)
@@ -134,27 +128,22 @@ object EssentiaAnalyzer {
             }
             val decodedAt = SystemClock.elapsedRealtime()
             logMixed("essentia: $id decoded ${seconds.toInt()} s of audio in ${decodedAt - began} ms, measuring")
-            var from = DECODE_SHARE
-            var given: Pair<List<Double>, List<Double>>? = null
-            if (beatThis) {
-                given = withContext(Dispatchers.Default) { beatsFromModel(context, id, pcm, seconds, from, MODEL_SHARE) }
-                    ?: return null
-                logMixed(
-                    "beat this: $id ${given.first.size} beats, ${given.second.size} downbeats in " +
-                        "${SystemClock.elapsedRealtime() - decodedAt} ms",
-                )
-                from = MODEL_SHARE
-            }
+            val given = withContext(Dispatchers.Default) { beatsFromModel(context, id, pcm, seconds, DECODE_SHARE, MODEL_SHARE) }
+                ?: return null
+            logMixed(
+                "beat this: $id ${given.first.size} beats, ${given.second.size} downbeats in " +
+                    "${SystemClock.elapsedRealtime() - decodedAt} ms",
+            )
             val pageAt = SystemClock.elapsedRealtime()
             signal.set(pageAt)
-            val json = runPage(context, id, pcm, seconds, signal, given, from)
+            val json = runPage(context, id, pcm, seconds, signal, given, MODEL_SHARE)
             if (json == null || !json.optBoolean("ok")) {
                 logMixed("essentia: $id gave no beats (${json?.optString("reason") ?: "no answer"})")
                 return null
             }
             logMixed(
                 "essentia: $id page took ${SystemClock.elapsedRealtime() - pageAt} ms; " +
-                    "${if (beatThis) "beat this" else "essentia"} total ${SystemClock.elapsedRealtime() - began} ms, " +
+                    "total ${SystemClock.elapsedRealtime() - began} ms, " +
                     "bpm ${"%.2f".format(java.util.Locale.ROOT, json.optDouble("bpm"))}, " +
                     "fit ${"%.2f".format(java.util.Locale.ROOT, json.optDouble("fit"))}",
             )
@@ -168,22 +157,11 @@ object EssentiaAnalyzer {
 
     // ---- beat this! -----------------------------------------------------------------------------
 
-    /** The model is an asset, and ONNX Runtime wants a file. */
-    private fun smallModel(context: Context): File {
-        val file = File(context.filesDir, SMALL_MODEL)
-        if (file.length() != SMALL_MODEL_BYTES) {
-            val part = File(context.filesDir, "$SMALL_MODEL.part")
-            context.assets.open(SMALL_MODEL_ASSET).use { input -> FileOutputStream(part).use { input.copyTo(it) } }
-            part.renameTo(file)
-        }
-        return file
-    }
-
     @Synchronized
     private fun tracker(context: Context): BeatTracker {
         val app = context.applicationContext
         return tracker ?: BeatTracker(
-            modelPath = { smallModel(app).absolutePath },
+            modelPath = { MixedModel.file(app).absolutePath },
             inferenceThreads = { AppSettings.automixPerformanceMode.value.inferenceThreads },
         ).also { tracker = it }
     }
@@ -243,7 +221,8 @@ object EssentiaAnalyzer {
 
     /** Writes the song as float32 mono at 44.1 kHz and returns its length in seconds; null when it cannot be read. */
     private fun decode(context: Context, uri: Uri, id: String, durationHintSec: Double, into: File, giveUp: AtomicBoolean, signal: AtomicLong): Double? {
-        val source = LocalAudioSource.open(context.contentResolver, uri) ?: return null
+        // The extractor reads a container in very small pieces: fetched from the file a block at a time.
+        val source = MixWaveform.BlockBuffered(LocalAudioSource.open(context.contentResolver, uri) ?: return null)
         var written = 0L
         try {
             BufferedOutputStream(FileOutputStream(into), 1 shl 16).use { out ->
@@ -251,6 +230,9 @@ object EssentiaAnalyzer {
                 var position = 0.0
                 var base = 0L
                 var carry = 0f
+                // Kept from chunk to chunk: a song is thousands of them.
+                var resampled = FloatArray(0)
+                var bytes = ByteBuffer.allocate(0)
                 val step: () -> Double = { if (inRate > 0) inRate.toDouble() / RATE else 1.0 }
                 val end = if (durationHintSec > 1.0) durationHintSec + 2.0 else 3 * 3600.0
                 val result = AudioDecoder.streamRegion(
@@ -258,25 +240,32 @@ object EssentiaAnalyzer {
                 ) { samples, atSeconds, sampleRate ->
                     if (inRate == 0) inRate = sampleRate
                     val ratio = step()
-                    val converted = if (sampleRate == RATE) samples else {
+                    val converted: FloatArray
+                    var count = 0
+                    if (sampleRate == RATE) {
+                        converted = samples
+                        count = samples.size
+                    } else {
                         // Linear resampling, carried across chunks so there is no seam between them.
-                        val outList = ArrayList<Float>((samples.size / ratio).toInt() + 2)
+                        val room = (samples.size / ratio).toInt() + 3
+                        if (resampled.size < room) resampled = FloatArray(room)
                         while (position < base + samples.size - 1) {
                             val index = floor(position).toLong()
                             val fraction = (position - index).toFloat()
                             val first = if (index >= base) samples[(index - base).toInt()] else carry
                             val second = samples[(index + 1 - base).toInt()]
-                            outList.add(first + (second - first) * fraction)
+                            resampled[count++] = first + (second - first) * fraction
                             position += ratio
                         }
                         carry = samples[samples.size - 1]
                         base += samples.size
-                        outList.toFloatArray()
+                        converted = resampled
                     }
-                    val bytes = ByteBuffer.allocate(converted.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-                    bytes.asFloatBuffer().put(converted)
-                    out.write(bytes.array())
-                    written += converted.size
+                    if (bytes.capacity() < count * 4) bytes = ByteBuffer.allocate(count * 4).order(ByteOrder.LITTLE_ENDIAN)
+                    bytes.clear()
+                    bytes.asFloatBuffer().put(converted, 0, count)
+                    out.write(bytes.array(), 0, count * 4)
+                    written += count
                     signal.set(SystemClock.elapsedRealtime())
                     if (durationHintSec > 1.0) report(id, (atSeconds / durationHintSec).toFloat() * DECODE_SHARE)
                 }
@@ -297,16 +286,14 @@ object EssentiaAnalyzer {
         pcm: File,
         seconds: Double,
         signal: AtomicLong,
-        given: Pair<List<Double>, List<Double>>?,
+        given: Pair<List<Double>, List<Double>>,
         from: Float,
     ): JSONObject? {
         val result = CompletableDeferred<String?>()
         val chunks = max(1, ceil((seconds - (CHUNK_SEC - HOP_SEC)) / HOP_SEC).toInt())
         val job = JSONObject()
             .put("chunks", chunks).put("chunkSec", CHUNK_SEC).put("hopSec", HOP_SEC).put("duration", seconds)
-        if (given != null) {
-            job.put("ticks", JSONArray(given.first)).put("downbeats", JSONArray(given.second))
-        }
+        job.put("ticks", JSONArray(given.first)).put("downbeats", JSONArray(given.second))
         var view: WebView? = null
         withContext(Dispatchers.Main) {
             val web = WebView(context.applicationContext)
@@ -458,15 +445,17 @@ async function startJob(job) {
     }
 }
 
-/** What was measured for mixed playlists, kept apart from Automix's own store and apart for each engine. */
+/** What was measured for mixed playlists, kept apart from Automix's own store. */
 internal object EssentiaStore {
-    private fun fileFor(context: Context, id: String, beatThis: Boolean): File {
-        val directory = File(context.filesDir, if (beatThis) "beat_this_analyses" else "essentia_analyses").also { it.mkdirs() }
-        return File(directory, id.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json")
+    private fun nameOf(id: String) = id.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json"
+
+    private fun fileFor(context: Context, id: String): File {
+        val directory = File(context.filesDir, "beat_this_analyses").also { it.mkdirs() }
+        return File(directory, nameOf(id))
     }
 
-    fun load(context: Context, id: String, beatThis: Boolean): TrackAnalysis? = runCatching {
-        val file = fileFor(context, id, beatThis)
+    fun load(context: Context, id: String): TrackAnalysis? = runCatching {
+        val file = fileFor(context, id)
         if (!file.exists()) return null
         val obj = JSONObject(file.readText())
         if (obj.optInt("v") != 1) return null
@@ -487,11 +476,12 @@ internal object EssentiaStore {
     }.getOrNull()
 
     fun delete(context: Context, id: String) {
-        runCatching { fileFor(context, id, false).delete() }
-        runCatching { fileFor(context, id, true).delete() }
+        runCatching { fileFor(context, id).delete() }
+        // What essentia measured by itself, in versions that could: no longer read.
+        runCatching { File(File(context.filesDir, "essentia_analyses"), nameOf(id)).delete() }
     }
 
-    fun save(context: Context, analysis: TrackAnalysis, beatThis: Boolean) {
+    fun save(context: Context, analysis: TrackAnalysis) {
         runCatching {
             val obj = JSONObject()
                 .put("v", 1)
@@ -503,7 +493,7 @@ internal object EssentiaStore {
                 .put("key", analysis.key)
                 .put("kconf", analysis.keyConfidence)
                 .put("down", JSONArray().also { array -> analysis.downbeats.forEach { array.put(it) } })
-            fileFor(context, analysis.trackId, beatThis).writeText(obj.toString())
+            fileFor(context, analysis.trackId).writeText(obj.toString())
         }
     }
 }

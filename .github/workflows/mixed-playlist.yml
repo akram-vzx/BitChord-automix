@@ -5,13 +5,31 @@ on:
     branches: [mixed-playlist]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: dev-test-1
+  RELEASE_NAME: dev test 1
+
 jobs:
-  build-mix-dev:
+  build-mix-release:
     runs-on: ubuntu-latest
 
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v4
+
+    # The app does not carry the model mixed playlists measure beats with: it
+    # downloads it from this release, and checks its size and SHA-256.
+    - name: Publish the beat model the app downloads
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release view mixed-models >/dev/null 2>&1 || gh release create mixed-models models/beat_this_small0.onnx \
+          --target "$GITHUB_SHA" --prerelease --latest=false --title "Mixed playlist models" \
+          --notes "The small beat_this model (CPJKU/beat_this, MIT), downloaded by the app for mixed playlists."
 
     - name: Set up JDK 17
       uses: actions/setup-java@v4
@@ -27,42 +45,67 @@ jobs:
         echo "LISTEN_TOGETHER_SERVER=${{ secrets.LISTEN_TOGETHER_SERVER }}" >> local.properties
         echo "ADDON_AUTH_SERVER=${{ secrets.ADDON_AUTH_SERVER }}" >> local.properties
 
-    # The dev build is a debug build, signed with the debug key. Without a key kept
-    # between runs every build would get a fresh one, and each install would need the
-    # previous build uninstalled first. So the key is made here once and kept in the
-    # Actions cache, the same way the mix build's key is.
-    - name: Restore the debug key
+    # "BitChord Mix" is a separate app (its own package), so it does not need the
+    # original app's key. It signs with a key made once and kept in the Actions
+    # cache, so later builds install over earlier ones. If the cache is ever
+    # evicted (unused for 7 days) a new key is made, and the next install needs
+    # the old build uninstalled first.
+    - name: Restore signing key
       id: restore-key
       uses: actions/cache/restore@v4
       with:
-        path: ~/.android/debug.keystore
-        key: dev-debug-key-v1
+        path: bitchord-mix.jks
+        key: mix-signing-key-v1
 
-    - name: Create the debug key (first run only)
+    - name: Create signing key (first run only)
       if: steps.restore-key.outputs.cache-hit != 'true'
       run: |
-        mkdir -p ~/.android
-        keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android \
-          -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-          -dname "CN=Android Debug,O=Android,C=US"
+        keytool -genkeypair -alias mix -keyalg RSA -keysize 2048 -validity 36500 \
+          -keystore bitchord-mix.jks -storepass mixpass123 -keypass mixpass123 \
+          -dname "CN=BitChord Mix, O=BitChord, C=DZ"
 
-    - name: Save the debug key
+    - name: Save signing key
       if: steps.restore-key.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: ~/.android/debug.keystore
-        key: dev-debug-key-v1
+        path: bitchord-mix.jks
+        key: mix-signing-key-v1
+
+    - name: Say which key signs this build
+      run: echo "::notice title=Signing key::${{ steps.restore-key.outputs.cache-hit == 'true' && 'kept from earlier builds' || 'a new key, made in this run' }}"
+
+    - name: Write keystore.properties
+      run: |
+        {
+          echo "storeFile=bitchord-mix.jks"
+          echo "storePassword=mixpass123"
+          echo "keyAlias=mix"
+          echo "keyPassword=mixpass123"
+        } > keystore.properties
 
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
-    # The watch app is left out, as in the mix build. This is the "dev" flavor: a
-    # separate app from "mix", with its own package and its own data.
-    - name: Build the dev APK
-      run: ./gradlew assembleDevDebug -Pbitchord.bundleWear=false -Pbitchord.arm64Only=true
+    # The watch app is left out: it is built per flavor and there is no "mix" one.
+    - name: Build Signed Mix Release APK
+      run: ./gradlew assembleMixRelease -Pbitchord.bundleWear=false -Pbitchord.arm64Only=true
 
     - name: Upload APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: bitchord-dev-debug
-        path: app/build/outputs/apk/dev/debug/*.apk
+        name: bitchord-mix-release-signed
+        path: app/build/outputs/apk/mix/release/*.apk
+
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        apk="BitChord-Mix-$RELEASE_TAG.apk"
+        cp "$(ls app/build/outputs/apk/mix/release/*.apk | head -n 1)" "$apk"
+        if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          gh release upload "$RELEASE_TAG" "$apk" --clobber
+        else
+          gh release create "$RELEASE_TAG" "$apk" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "$RELEASE_NAME" --notes "BitChord Mix test build."
+        fi

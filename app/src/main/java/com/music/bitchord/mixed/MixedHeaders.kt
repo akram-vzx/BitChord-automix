@@ -33,7 +33,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** How tall a song's header is, the strip that takes its place while the waveform is dragged included. */
-internal val HEADER_HEIGHT = 76.dp
+internal val HEADER_HEIGHT = 68.dp
 
 /** A song of the blend: its cover, its name, and its tempo, key and length. */
 @Composable
@@ -48,16 +48,16 @@ internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Do
             model = song.thumbnailUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
+            modifier = Modifier.size(45.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
         )
         Column(Modifier.weight(1f)) {
-            Text(song.title, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-            Text(song.artist, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(song.title, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+            Text(song.artist, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 if (analysis != null) "${analysis.bpm.roundToInt()} bpm" else "\u2026",
-                fontSize = 15.sp,
+                fontSize = 13.5.sp,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -70,7 +70,7 @@ internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Do
                             .padding(horizontal = 6.dp, vertical = 1.dp),
                     ) { Text(key.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CamelotColors.textOn(keyColor)) }
                 }
-                Text(clockText(durationSec), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(clockText(durationSec), fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -95,7 +95,7 @@ internal fun MixOverviewStrip(
     dimFirstQuarter: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier.fillMaxWidth().padding(horizontal = 16.dp).height(52.dp)) {
+    Canvas(modifier.fillMaxWidth().padding(horizontal = 16.dp).height(46.dp)) {
         val w = size.width
         val h = size.height
         if (bands != null && durationSec > 0.0) {

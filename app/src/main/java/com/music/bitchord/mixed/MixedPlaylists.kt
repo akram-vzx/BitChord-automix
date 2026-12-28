@@ -74,6 +74,8 @@ object MixedPlaylists {
         appContext = context.applicationContext
         MixedAnalysis.init(appContext)
         _playlists.value = read(appContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null))
+        // The model they are measured with is fetched now, so that it is here when a song is.
+        if (_playlists.value.isNotEmpty()) MixedModel.prefetch(appContext)
         // Everything not on the device yet — a song just added, a playlist just
         // restored from a backup — is asked for, and finished off as it lands.
         scope.launch {
@@ -88,6 +90,7 @@ object MixedPlaylists {
     fun create(title: String): MixedPlaylist {
         val playlist = MixedPlaylist(id = UUID.randomUUID().toString(), title = title.trim().ifEmpty { "Mixed playlist" })
         mutate { it + playlist }
+        MixedModel.prefetch(appContext)
         return playlist
     }
 

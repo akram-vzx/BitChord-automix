@@ -46,6 +46,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import com.music.bitchord.ui.components.IosMenuPopover
+import com.music.bitchord.ui.icons.SfIcons
+import com.music.bitchord.data.model.openableArtists
+import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.R
+import androidx.compose.ui.res.stringResource
 import com.music.bitchord.ui.components.IosMenuRow
 import com.music.bitchord.ui.components.IosMenuSeparator
 import kotlinx.coroutines.delay
@@ -321,40 +326,68 @@ private fun MixedInputCard(
 // ---- the menu a long press on a song opens -----------------------------------------------------
 
 /**
- * The app's own popover, the one every song's menu uses, grown from where the finger is. "Change song speed"
- * is in it only while [MixedSpeeds.ENABLED] is on.
+ * The app's own popover, the one every song's menu uses, hung off the row that was held. "Remove" is offered
+ * only for a song of the playlist, not for a suggested one.
  */
 @Composable
 internal fun MixedSongMenu(
     hazeState: HazeState,
     anchor: Rect,
-    onChangeSpeed: () -> Unit,
+    song: Song,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+    onSongInfo: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onRemove: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     HostedAlert {
         var open by remember { mutableStateOf(true) }
         val scope = rememberCoroutineScope()
+        // A song added from a list of search results may not say which album or artist page it belongs to;
+        // they are asked for as the menu opens, as the app's own song menu does.
+        var linked by remember { mutableStateOf(song) }
+        LaunchedEffect(song.videoId) {
+            val lacking = song.albumId == null || song.openableArtists().isEmpty()
+            if (!lacking || song.videoId.length != 11) return@LaunchedEffect
+            val extra = YtMusicRepository.trackLinks(song.videoId).getOrNull() ?: return@LaunchedEffect
+            linked = song.copy(
+                artistId = song.artistId ?: extra.artistId,
+                artists = if (song.artists.size >= extra.artists.size) song.artists else extra.artists,
+                albumId = song.albumId ?: extra.albumId,
+                albumName = song.albumName ?: extra.albumName,
+            )
+        }
         // The popover plays its way out when [open] goes false; the entry is let go once that has had time.
         fun close(then: () -> Unit) {
             if (!open) return
             open = false
             scope.launch {
                 delay(240)
+                onDismiss()
                 then()
             }
         }
         Box(Modifier.fillMaxSize()) {
-        IosMenuPopover(
-            item = if (open) true else null,
-            anchor = anchor,
-            onDismiss = { close(onDismiss) },
-            hazeState = hazeState,
-            anchorIsPoint = true,
-        ) {
-            if (MixedSpeeds.ENABLED) {
-                IosMenuRow(label = "Change song speed", icon = Icons.Rounded.Speed, onClick = { close(onChangeSpeed) })
+            IosMenuPopover(
+                item = if (open) true else null,
+                anchor = anchor,
+                onDismiss = { close {} },
+                hazeState = hazeState,
+            ) {
+                if (linked.albumId != null) {
+                    IosMenuRow(label = stringResource(R.string.open_album), icon = SfIcons.Album, onClick = { close { onOpenAlbum(linked) } })
+                }
+                if (linked.openableArtists().isNotEmpty()) {
+                    IosMenuRow(label = stringResource(R.string.open_artist), icon = SfIcons.Artist, onClick = { close { onOpenArtist(linked) } })
+                }
+                IosMenuRow(label = stringResource(R.string.song_info), icon = SfIcons.Info, onClick = { close { onSongInfo(linked) } })
+                IosMenuRow(label = stringResource(R.string.add_to_playlist), icon = SfIcons.AddToPlaylist, onClick = { close { onAddToPlaylist(linked) } })
+                if (onRemove != null) {
+                    IosMenuSeparator()
+                    IosMenuRow(label = "Remove from this playlist", icon = SfIcons.Trash, onClick = { close(onRemove) })
+                }
             }
-        }
         }
     }
 }

@@ -2027,7 +2027,7 @@ private fun AboutSection(
 }
 
 @Composable
-private fun SectionHeading(
+internal fun SectionHeading(
     title: String,
     palette: ArtworkPalette,
     onShowAll: (() -> Unit)? = null,
@@ -2127,7 +2127,7 @@ private fun CompactSongRow(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SuggestedSongRow(
+internal fun SuggestedSongRow(
     song: Song,
     palette: ArtworkPalette,
     onClick: () -> Unit,

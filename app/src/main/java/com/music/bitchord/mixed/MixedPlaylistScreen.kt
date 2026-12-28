@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +84,15 @@ import androidx.activity.compose.BackHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.HazeState
 import coil3.compose.AsyncImage
+import com.music.bitchord.ui.screens.SuggestedSongRow
+import com.music.bitchord.ui.screens.SectionHeading
+import com.music.bitchord.ui.components.SongInfoDialog
+import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.PlaylistSuggestions
+import com.music.bitchord.R
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.key
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.DownloadState
 import com.music.bitchord.download.Downloads
@@ -99,6 +107,9 @@ import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+/** A song held down: it, the row on screen, and whether the playlist has it (a suggested one is not). */
+private data class HeldSong(val song: Song, val bounds: Rect, val own: Boolean)
 
 private val SONG_H = 72.dp
 private val PILL_H = 52.dp
@@ -123,6 +134,9 @@ fun MixedPlaylistScreen(
     onPlay: (songs: List<Song>, index: Int) -> Unit,
     host: MixedPreviewHost,
     hazeState: HazeState,
+    onOpenAlbum: (Song) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -197,6 +211,19 @@ fun MixedPlaylistScreen(
     // The page takes its colours from the cover, as every other playlist page does.
     val palette = rememberArtworkPalette(imageUrl = playlist.coverUrl)
     var removing by remember { mutableStateOf<Int?>(null) }
+    // The song whose menu is open, the row it hangs off, and whether it is one of the playlist's own.
+    var held by remember { mutableStateOf<HeldSong?>(null) }
+    var info by remember { mutableStateOf<Song?>(null) }
+
+    // "Suggested", as on the app's other playlist pages: a few songs off the radio of the playlist's own.
+    var picks by remember(playlist.id) { mutableStateOf<List<Song>>(emptyList()) }
+    LaunchedEffect(playlist.id, songs.isNotEmpty()) {
+        if (picks.isNotEmpty() || songs.isEmpty()) return@LaunchedEffect
+        // Every song here is a file on the device; the station is asked for by the song it was downloaded from.
+        picks = PlaylistSuggestions.pick(songs.map { it.copy(localUri = null) }) { YtMusicRepository.radio(it).getOrNull() }
+    }
+    val inPlaylist = songs.mapTo(HashSet()) { it.videoId }
+    val suggested = picks.filterNot { it.videoId in inPlaylist }
 
     // The page's actions live in the three dots of the host's top bar.
     androidx.compose.runtime.SideEffect {
@@ -308,7 +335,7 @@ fun MixedPlaylistScreen(
                                 }
                             }
                         },
-                        onRemove = { removing = currentIndex.value },
+                        onLongClick = { bounds -> held = HeldSong(song, bounds, own = true) },
                         handle = Modifier.pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = {
@@ -373,8 +400,50 @@ fun MixedPlaylistScreen(
                     }
                 }
             }
+            if (suggested.isNotEmpty()) {
+                item(key = "suggested-heading") { SectionHeading(stringResource(R.string.suggested), palette) }
+                itemsIndexed(suggested, key = { _, song -> "suggested-${song.videoId}" }) { index, song ->
+                    var bounds by remember { mutableStateOf(Rect.Zero) }
+                    Box(Modifier.onGloballyPositioned { bounds = Rect(it.positionInWindow(), it.size.toSize()) }) {
+                        SuggestedSongRow(
+                            song = song,
+                            palette = palette,
+                            onClick = {
+                                // A suggestion is not part of the mix: it plays as any song does.
+                                MixedPlayback.activate(null)
+                                onPlay(suggested, index)
+                            },
+                            onLongPress = { held = HeldSong(song, bounds, own = false) },
+                            onAdd = { MixedPlaylists.addSongs(playlist.id, listOf(song)) },
+                            isCurrent = song.videoId == currentVideoId,
+                            isPlaying = song.videoId == currentVideoId && isPlaying,
+                        )
+                    }
+                }
+            }
         }
     }
+
+    held?.let { at ->
+        key(at) {
+            MixedSongMenu(
+                hazeState = hazeState,
+                anchor = at.bounds,
+                song = at.song,
+                onOpenArtist = onOpenArtist,
+                onOpenAlbum = onOpenAlbum,
+                onSongInfo = { info = it },
+                onAddToPlaylist = onAddToPlaylist,
+                onRemove = if (at.own) {
+                    { songs.indexOfFirst { it.videoId == at.song.videoId }.takeIf { it >= 0 }?.let { removing = it } }
+                } else {
+                    null
+                },
+                onDismiss = { held = null },
+            )
+        }
+    }
+    info?.let { SongInfoDialog(it, onDismiss = { info = null }) }
 
     watching?.let { (from, to) ->
         val a = songs.firstOrNull { it.videoId == from }
@@ -584,21 +653,20 @@ private fun SongRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onRemove: () -> Unit,
+    onLongClick: (bounds: Rect) -> Unit,
     handle: Modifier,
 ) {
     val pending = song.localUri == null
+    var bounds by remember { mutableStateOf(Rect.Zero) }
     Row(
         Modifier
             .fillMaxWidth()
             .height(SONG_H)
-            .clickable(onClick = onClick)
-            .padding(start = 4.dp, end = 4.dp),
+            .onGloballyPositioned { bounds = Rect(it.positionInWindow(), it.size.toSize()) }
+            .combinedClickable(onClick = onClick, onLongClick = { onLongClick(bounds) })
+            .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onRemove) {
-            Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = "Remove", tint = palette.onBackgroundVariant)
-        }
         AsyncImage(
             model = song.thumbnailUrl,
             contentDescription = null,
