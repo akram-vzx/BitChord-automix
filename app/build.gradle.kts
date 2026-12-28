@@ -150,6 +150,12 @@ android {
         create("prod") {
             dimension = "env"
             // Matches defaultConfig — this is the package already shipped/installed.
+            // -Pbitchord.lock: "BitChord Lock", its own package so it installs
+            // beside the official app and BitChord Mix.
+            if (providers.gradleProperty("bitchord.lock").isPresent) {
+                applicationId = "com.akramvzx.bitchord.lock"
+                resValue("string", "app_name", "BitChord Lock")
+            }
         }
     }
 

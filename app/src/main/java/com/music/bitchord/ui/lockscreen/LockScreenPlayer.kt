@@ -1,6 +1,20 @@
 package com.music.bitchord.ui.lockscreen
 
 import android.os.Build
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.util.lerp
+import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
+import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
+import kotlin.math.PI
+import kotlin.math.sin
 import android.os.Bundle
 import android.text.format.DateFormat
 import androidx.compose.animation.core.Animatable
@@ -28,14 +42,8 @@ import androidx.compose.foundation.layout.padding
 import com.music.bitchord.ui.player.lockScreenCoverRequest
 import com.music.bitchord.ui.player.lockScreenRendition
 import androidx.compose.ui.geometry.Size
-import kotlin.math.ceil
-import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.graphics.asComposePath
-import android.graphics.Typeface
-import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawWithCache
 import com.music.bitchord.ui.player.lockScreenTrackSwipe
@@ -329,7 +337,7 @@ internal fun LockScreenPlayer(
                         largeClock = largeClock,
                         lyricsOpen = lyricsOpen,
                         cardTop = cardTop,
-                    ) { haze, spotify ->
+                    ) { haze, backdrop, spotify ->
                         LockScreenChrome(
                             song = song,
                             controller = controller,
@@ -341,6 +349,7 @@ internal fun LockScreenPlayer(
                             lyricsOpen = lyricsOpen,
                             onToggleLyrics = toggleLyrics,
                             haze = haze,
+                            backdrop = backdrop,
                             spotify = spotify,
                             largeClock = largeClock,
                             quickActions = quickActions,
@@ -354,7 +363,7 @@ internal fun LockScreenPlayer(
                     }
                 }
             } else {
-                LockScreenClock(largeClock, haze = null, Modifier.align(Alignment.TopCenter).padding(top = clockTop()))
+                LockScreenClock(largeClock, haze = null, backdrop = null, Modifier.align(Alignment.TopCenter).padding(top = clockTop() - CLOCK_MARGIN))
             }
         }
 
@@ -362,7 +371,7 @@ internal fun LockScreenPlayer(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 8.dp)
-                .graphicsLayer { translationY = lift.value * 0.4f },
+                .graphicsLayer { translationY = lift.value },
         )
     }
 }
@@ -385,11 +394,15 @@ private fun LockScreenSleeve(
     /** Lyrics are up: the whole sleeve goes behind a blur for them to sit on. */
     lyricsOpen: Boolean,
     cardTop: Dp,
-    chrome: @Composable (haze: HazeState, spotify: Boolean) -> Unit,
+    chrome: @Composable (haze: HazeState, backdrop: LayerBackdrop?, spotify: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haze = remember { HazeState() }
+    val sleeveLayer = rememberLayerBackdrop(onDraw = lockBackdropDraw)
+    // Null while Liquid Glass is off: everything then draws as it did before.
+    val glassOn = rememberLockGlass()
+    val backdrop = if (glassOn) sleeveLayer else null
     val remoteArt = PlayerPlatform.host.rememberRemoteArtworkUrl(song)
     val artworkUrl = remoteArt.artworkAt(PLAYER_ART_PX)
     val blur = rememberFullArtworkBlurImage(remoteArt, PLAYER_ART_PX)
@@ -421,10 +434,19 @@ private fun LockScreenSleeve(
     val backdropFrame = liveFrame.takeIf { followClip && clipShowing }
     val statusTop = stableStatusBarInsets().asPaddingValues().calculateTopPadding()
     // Behind the status bar and the clock, and a little past it.
-    val topBlurHeight = statusTop + if (largeClock) 168.dp else 96.dp
+    val topBlurHeight by animateDpAsState(
+        statusTop + if (largeClock) 168.dp else 96.dp,
+        tween(CLOCK_SWITCH_MS, easing = ClockEasing),
+        label = "lockTopBlur",
+    )
 
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().hazeSource(haze)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(haze)
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+        ) {
             SleeveBackdrop(blur, backdropFrame, Modifier.fillMaxSize())
             if (stillAlpha > 0f && artworkUrl != null) {
                 AsyncImage(
@@ -538,7 +560,7 @@ private fun LockScreenSleeve(
             )
         }
 
-        chrome(haze, spotify && clipShowing)
+        chrome(haze, backdrop, spotify && clipShowing)
     }
 }
 
@@ -668,6 +690,7 @@ private fun LockScreenChrome(
     lyricsOpen: Boolean,
     onToggleLyrics: () -> Unit,
     haze: HazeState,
+    backdrop: LayerBackdrop?,
     spotify: Boolean,
     largeClock: Boolean,
     quickActions: Boolean,
@@ -697,7 +720,7 @@ private fun LockScreenChrome(
                     exit = fadeOut(tween(200)),
                     modifier = Modifier.align(Alignment.TopCenter),
                 ) {
-                    LockScreenClock(largeClock, haze, Modifier.padding(top = clockTop()))
+                    LockScreenClock(largeClock, haze, backdrop, Modifier.padding(top = clockTop() - CLOCK_MARGIN))
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = lyricsOpen,
@@ -760,6 +783,7 @@ private fun LockScreenChrome(
                 onToggleLyrics = onToggleLyrics,
                 swipe = swipe,
                 haze = haze,
+                backdrop = backdrop,
                 modifier = Modifier
                     .padding(horizontal = 13.dp)
                     .onGloballyPositioned { onCardTop(with(density) { it.positionInParent().y.toDp() }) },
@@ -778,6 +802,7 @@ private fun LockScreenChrome(
                         contentDescription = stringResource(R.string.lock_screen_flashlight),
                         active = torchOn,
                         haze = haze,
+                        backdrop = backdrop,
                         onClick = onToggleTorch,
                     )
                 } else {
@@ -789,6 +814,7 @@ private fun LockScreenChrome(
                     contentDescription = stringResource(R.string.lock_screen_open_app),
                     active = false,
                     haze = haze,
+                    backdrop = backdrop,
                     onClick = onOpenApp,
                 )
             }
@@ -796,19 +822,36 @@ private fun LockScreenChrome(
     }
 }
 
+/** Fast off the mark and a long, slowing settle, as Apple's springs land. */
+private val ClockEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+private const val CLOCK_SWITCH_MS = 650
+
+/** The share of the switch the motion blur lives in: after it starts, gone before it ends. */
+private const val CLOCK_BLUR_FROM = 0.08f
+private const val CLOCK_BLUR_TO = 0.68f
+private val CLOCK_BLUR_PEAK = 12.dp
+
+/** Room round the clock for the motion blur to spill into. */
+private val CLOCK_MARGIN = 20.dp
+
 /**
- * The clock, in the app's SF Pro: compact, the time and date on one line as
- * the lock screen shows them while music plays, or [large], the date over the
- * big time. Both blend into the artwork as the player's text does: the
- * compact time added on, so the cover tints it, its date dodged, so the
- * cover's colour comes back brighter; the large date added on, and the large
- * time glass over the sleeve's [haze] (see [GlassText]; plain white without one).
+ * The clock, in the app's SF Pro: compact, the time and date on one line, or
+ * [large], the date over the big time. A tap switches between the two, each
+ * piece travelling and resizing into its new place under a passing blur.
  *
- * The colon is the font's case form, centred on the figures as Apple sets a
- * clock, rather than the default one at lowercase height.
+ * With [backdrop] (Liquid Glass on) the large time is liquid glass, and the
+ * compact time and large date are three layers (see [BlendedGlassText]); the
+ * compact date is the blur and the dodge alone. Without it, the text blends
+ * into the artwork as it did before.
  */
 @Composable
-private fun LockScreenClock(large: Boolean, haze: HazeState?, modifier: Modifier = Modifier) {
+private fun LockScreenClock(
+    large: Boolean,
+    haze: HazeState?,
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
@@ -822,55 +865,152 @@ private fun LockScreenClock(large: Boolean, haze: HazeState?, modifier: Modifier
     val timeFormat = remember(locale) {
         DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm", locale)
     }
-    val dateFormat = remember(locale, large) {
+    val dateFormat = remember(locale) {
         DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "EEEMMMd"), locale)
     }
+    val time = now.format(timeFormat)
+    val date = now.format(dateFormat)
     val family = MaterialTheme.typography.titleLarge.fontFamily
-    if (large) {
-        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = now.format(dateFormat),
-                style = TextStyle(fontFamily = family, fontSize = 23.sp, fontWeight = FontWeight.W700, letterSpacing = 0.sp),
-                color = Color.White.copy(alpha = 0.84f),
-                modifier = Modifier.additiveChrome(true),
-            )
-            val timeStyle = TextStyle(
-                fontFamily = family,
-                fontSize = 104.sp,
-                lineHeight = 104.sp,
-                fontWeight = FontWeight.W800,
-                letterSpacing = (-2).sp,
-                fontFeatureSettings = CLOCK_FEATURES,
-                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
-            )
-            if (haze != null) {
-                GlassText(now.format(timeFormat), timeStyle, haze, Modifier.padding(top = LARGE_CLOCK_GAP))
+    val smallTimeStyle = TextStyle(
+        fontFamily = family,
+        fontSize = 25.sp,
+        fontWeight = FontWeight.W800,
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = CLOCK_FEATURES,
+    )
+    val smallDateStyle = TextStyle(fontFamily = family, fontSize = 25.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.2).sp)
+    val largeDateStyle = TextStyle(fontFamily = family, fontSize = 23.sp, fontWeight = FontWeight.W700, letterSpacing = 0.sp)
+    val largeTimeStyle = TextStyle(
+        fontFamily = family,
+        fontSize = 104.sp,
+        lineHeight = 104.sp,
+        fontWeight = FontWeight.W800,
+        letterSpacing = (-2).sp,
+        fontFeatureSettings = CLOCK_FEATURES,
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+    )
+
+    // The switch runs on a linear clock: the motion is eased from it, and the
+    // blur keeps its own window of it.
+    val reduceMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val target = if (large) 1f else 0f
+    val run = remember { Animatable(1f) }
+    var from by remember { mutableFloatStateOf(target) }
+    var to by remember { mutableFloatStateOf(target) }
+    val progress = { from + (to - from) * ClockEasing.transform(run.value) }
+    LaunchedEffect(target) {
+        if (to != target) {
+            from = progress()
+            to = target
+            if (reduceMotion) {
+                run.snapTo(1f)
             } else {
-                Text(now.format(timeFormat), style = timeStyle, color = Color.White)
+                run.snapTo(0f)
+                run.animateTo(1f, tween(CLOCK_SWITCH_MS, easing = LinearEasing))
             }
         }
-        return
     }
-    Row(modifier, verticalAlignment = Alignment.Bottom) {
-        Text(
-            text = now.format(timeFormat),
-            style = TextStyle(
-                fontFamily = family,
-                fontSize = 25.sp,
-                fontWeight = FontWeight.W800,
-                letterSpacing = (-0.2).sp,
-                fontFeatureSettings = CLOCK_FEATURES,
+
+    Layout(
+        modifier = modifier
+            .graphicsLayer {
+                val x = (run.value - CLOCK_BLUR_FROM) / (CLOCK_BLUR_TO - CLOCK_BLUR_FROM)
+                val radius = if (x > 0f && x < 1f) sin(PI.toFloat() * x) * CLOCK_BLUR_PEAK.toPx() else 0f
+                renderEffect = if (radius > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BlurEffect(radius, radius, TileMode.Decal)
+                } else {
+                    null
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { AppSettings.setLockScreenLargeClock(!AppSettings.lockScreenLargeClock.value) },
             ),
-            color = Color.White.copy(alpha = 0.86f),
-            modifier = Modifier.additiveChrome(true),
-        )
-        Spacer(Modifier.width(22.dp))
-        Text(
-            text = now.format(dateFormat),
-            style = TextStyle(fontFamily = family, fontSize = 25.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.2).sp),
-            color = VibrantChromeInk,
-            modifier = Modifier.vibrantChrome(true),
-        )
+        content = {
+            // Compact time, compact date, large time, large date: the order the layout reads.
+            Box {
+                if (backdrop != null) {
+                    BlendedGlassText(time, smallTimeStyle, backdrop, veil = true)
+                } else {
+                    Text(time, style = smallTimeStyle, color = Color.White.copy(alpha = 0.86f), modifier = Modifier.additiveChrome(true))
+                }
+            }
+            Box {
+                if (backdrop != null) {
+                    BlendedGlassText(date, smallDateStyle, backdrop, veil = false)
+                } else {
+                    Text(date, style = smallDateStyle, color = VibrantChromeInk, modifier = Modifier.vibrantChrome(true))
+                }
+            }
+            Box {
+                if (haze != null) {
+                    GlassText(time, largeTimeStyle, haze, backdrop)
+                } else {
+                    Text(time, style = largeTimeStyle, color = Color.White)
+                }
+            }
+            Box {
+                if (backdrop != null) {
+                    BlendedGlassText(date, largeDateStyle, backdrop, veil = true)
+                } else {
+                    Text(date, style = largeDateStyle, color = Color.White.copy(alpha = 0.84f), modifier = Modifier.additiveChrome(true))
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val (smallTime, smallDate, largeTime, largeDate) =
+            measurables.map { it.measure(Constraints()) }
+        val p = progress().coerceIn(0f, 1f)
+        val margin = CLOCK_MARGIN.roundToPx()
+        val rowGap = 22.dp.roundToPx()
+        val columnGap = LARGE_CLOCK_GAP.roundToPx()
+        val compactWidth = smallTime.width + rowGap + smallDate.width
+        val compactHeight = maxOf(smallTime.height, smallDate.height)
+        val largeWidth = maxOf(largeTime.width, largeDate.width)
+        val largeHeight = largeDate.height + columnGap + largeTime.height
+        val width = lerp(compactWidth, largeWidth, p) + margin * 2
+        val height = lerp(compactHeight, largeHeight, p) + margin * 2
+        val compactLeft = (width - compactWidth) / 2
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val timeX = compactLeft + if (rtl) smallDate.width + rowGap else 0
+        val dateX = compactLeft + if (rtl) 0 else smallTime.width + rowGap
+        // The two sizes of a piece share one travelling box, and cross over inside it.
+        val mix = p * p * (3f - 2f * p)
+        layout(width, height) {
+            fun Placeable.PlacementScope.morph(
+                small: Placeable,
+                large: Placeable,
+                smallX: Int,
+                smallY: Int,
+                largeX: Int,
+                largeY: Int,
+            ) {
+                val x = lerp(smallX, largeX, p)
+                val y = lerp(smallY, largeY, p)
+                val w = lerp(small.width, large.width, p).toFloat()
+                val h = lerp(small.height, large.height, p).toFloat()
+                for ((piece, shown) in listOf(small to 1f - mix, large to mix)) {
+                    if (shown <= 0f) continue
+                    piece.placeWithLayer(x, y) {
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = w / piece.width
+                        scaleY = h / piece.height
+                        alpha = shown
+                    }
+                }
+            }
+            morph(
+                smallTime, largeTime,
+                timeX, margin + compactHeight - smallTime.height,
+                (width - largeTime.width) / 2, margin + largeDate.height + columnGap,
+            )
+            morph(
+                smallDate, largeDate,
+                dateX, margin + compactHeight - smallDate.height,
+                (width - largeDate.width) / 2, margin,
+            )
+        }
     }
 }
 
@@ -881,7 +1021,7 @@ private val LARGE_CLOCK_GAP = 10.dp
 private const val CLOCK_FEATURES = "case"
 
 /**
- * [text] in liquid glass, as the iOS 26 lock screen draws its clock: each
+ * [text] as a pane of glass, as the iOS 26 lock screen draws its clock: each
  * glyph a pane of the sleeve behind it, blurred and frosted, with light
  * caught just inside its edges — brightest along the top — over a soft shade
  * that keeps its shape on a pale cover.
@@ -892,32 +1032,16 @@ private const val CLOCK_FEATURES = "case"
  * figures themselves rather than from the font's ascent.
  */
 @Composable
-private fun GlassText(text: String, style: TextStyle, haze: HazeState, modifier: Modifier = Modifier) {
+private fun GlassText(
+    text: String,
+    style: TextStyle,
+    haze: HazeState,
+    /** Set while Liquid Glass is on: the pane then refracts the sleeve. */
+    backdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+) {
     val density = LocalDensity.current
-    val fonts = LocalFontFamilyResolver.current
-    val typeface = remember(style.fontFamily, style.fontWeight, fonts) {
-        fonts.resolve(style.fontFamily, style.fontWeight ?: FontWeight.Normal).value as? Typeface
-    }
-    // The glyphs' own outlines, shaped as the text is (spacing, the case
-    // colon), moved to the ink's top-left corner.
-    val glyphs = remember(text, style, typeface, density) {
-        val fontSizePx = with(density) { style.fontSize.toPx() }
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            this.typeface = typeface
-            textSize = fontSizePx
-            if (style.letterSpacing.isSp && style.fontSize.isSp) letterSpacing = style.letterSpacing.value / style.fontSize.value
-            fontFeatureSettings = style.fontFeatureSettings
-        }
-        val outline = android.graphics.Path()
-        paint.getTextPath(text, 0, text.length, 0f, 0f, outline)
-        val ink = RectF()
-        outline.computeBounds(ink, true)
-        outline.offset(-ink.left, -ink.top)
-        GlassGlyphs(
-            outline.asComposePath(),
-            IntSize(ceil(ink.width()).toInt().coerceAtLeast(1), ceil(ink.height()).toInt().coerceAtLeast(1)),
-        )
-    }
+    val glyphs = rememberLockGlyphs(text, style, tight = true)
     val shape = remember(glyphs) { GenericShape { _, _ -> addPath(glyphs.path) } }
     val size = with(density) { DpSize(glyphs.size.width.toDp(), glyphs.size.height.toDp()) }
     Box(modifier.size(size)) {
@@ -933,13 +1057,18 @@ private fun GlassText(text: String, style: TextStyle, haze: HazeState, modifier:
                     }
                 },
         ) { drawPath(glyphs.path, Color.Black.copy(alpha = 0.18f)) }
-        // The pane: the sleeve behind the glyphs, blurred and frosted.
-        Box(
-            Modifier
-                .matchParentSize()
-                .clip(shape)
-                .lockGlass(haze, clockGlassStyle),
-        )
+        // The pane: the sleeve behind the glyphs, refracted as liquid glass, or
+        // blurred and frosted. Refraction needs Android 13.
+        if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            LiquidGlyphPane(glyphs, backdrop, Modifier.matchParentSize())
+        } else {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .lockGlass(haze, clockGlassStyle),
+            )
+        }
         // The light inside the edges: a soft outline, blurred and kept to its
         // inner half by the same clip, added on so it takes the colour under it.
         Box(
@@ -972,9 +1101,6 @@ private fun GlassText(text: String, style: TextStyle, haze: HazeState, modifier:
     }
 }
 
-/** A line of glyphs as an outline, moved up to its ink's top, and the box round it. */
-private class GlassGlyphs(val path: Path, val size: IntSize)
-
 private val clockGlassStyle = HazeStyle(
     backgroundColor = Color.Transparent,
     tints = listOf(HazeTint(Color.White.copy(alpha = 0.38f))),
@@ -997,6 +1123,7 @@ private fun MediaCard(
     onToggleLyrics: () -> Unit,
     swipe: LockScreenTrackSwipe,
     haze: HazeState,
+    backdrop: LayerBackdrop?,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1038,9 +1165,20 @@ private fun MediaCard(
         onToggleLyrics = onToggleLyrics,
         swipe = swipe,
         modifier = modifier
-            .clip(CardShape)
-            .lockGlass(haze, cardGlassStyle)
-            .border(0.8.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.12f))), CardShape)
+            .then(
+                if (backdrop != null) {
+                    Modifier.lockLiquidGlass(
+                        backdrop, CardShape,
+                        blurRadius = 10.dp, lensHeight = 18.dp, lensAmount = 36.dp,
+                        tint = Color.Black.copy(alpha = 0.14f),
+                    )
+                } else {
+                    Modifier
+                        .clip(CardShape)
+                        .lockGlass(haze, cardGlassStyle)
+                        .border(0.8.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.12f))), CardShape)
+                },
+            )
             .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 6.dp),
     )
 }
@@ -1055,17 +1193,27 @@ private fun QuickAction(
     contentDescription: String,
     active: Boolean,
     haze: HazeState,
+    backdrop: LayerBackdrop?,
     onClick: () -> Unit,
 ) {
     Box(
         Modifier
             .size(QUICK_ACTION_SIZE)
-            .clip(CircleShape)
             .then(
-                if (active) Modifier.background(Color.White)
-                else Modifier.lockGlass(haze, buttonGlassStyle),
+                if (!active && backdrop != null) {
+                    Modifier.lockLiquidGlass(
+                        backdrop, CircleShape,
+                        blurRadius = 4.dp, lensHeight = 14.dp, lensAmount = 24.dp,
+                        tint = Color.Black.copy(alpha = 0.10f),
+                    )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .then(if (active) Modifier.background(Color.White) else Modifier.lockGlass(haze, buttonGlassStyle))
+                        .border(0.8.dp, Color.White.copy(alpha = if (active) 0f else 0.18f), CircleShape)
+                },
             )
-            .border(0.8.dp, Color.White.copy(alpha = if (active) 0f else 0.18f), CircleShape)
+            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = if (active) Color.Black else Color.White),
