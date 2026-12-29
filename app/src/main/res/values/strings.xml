@@ -433,6 +433,12 @@
     <string name="lock_screen_tall_artwork_subtitle">Crops still covers to a tall 3:4 frame instead of a square</string>
     <string name="lock_screen_quick_actions">Flashlight and BitChord buttons</string>
     <string name="lock_screen_quick_actions_subtitle">The two round buttons under the player: the flashlight, and one that unlocks into the app</string>
+    <string name="lock_screen_volume_bar">Volume bar</string>
+    <string name="lock_screen_volume_bar_subtitle">Adds a volume slider under the player controls</string>
+    <string name="lock_screen_double_tap">Double-tap to lock</string>
+    <string name="lock_screen_double_tap_subtitle">Double-tap an empty spot to turn the screen off</string>
+    <string name="lock_screen_double_tap_permission_subtitle">Turn on BitChord under Accessibility. If it is greyed out, open App info, menu, Allow restricted settings</string>
+    <string name="lock_screen_double_tap_service">Lets a double tap on BitChord\'s lock screen turn the screen off. Reads nothing on screen.</string>
     <string name="lock_screen_keep_awake">Keep screen awake</string>
     <string name="lock_screen_keep_awake_subtitle">Stops the screen timing out while the player shows. Uses more battery</string>
     <string name="disable_artist_video">Disable artist\'s looping video</string>

@@ -1,6 +1,9 @@
 package com.music.bitchord.ui.lockscreen
 
 import android.os.Build
+import kotlin.math.hypot
+import androidx.compose.foundation.gestures.detectTapGestures
+import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -13,8 +16,6 @@ import androidx.compose.ui.util.lerp
 import com.music.bitchord.ui.components.backdrop.backdrops.LayerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberLayerBackdrop
-import kotlin.math.PI
-import kotlin.math.sin
 import android.os.Bundle
 import android.text.format.DateFormat
 import androidx.compose.animation.core.Animatable
@@ -256,10 +257,27 @@ internal fun LockScreenPlayer(
         lift.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
     }
 
+    val doubleTapLock by AppSettings.lockScreenDoubleTapLock.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(
+                if (doubleTapLock) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (!ScreenOffService.lockScreen()) {
+                                    Toast.makeText(context, R.string.lock_screen_double_tap_permission_subtitle, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .pointerInput(unlockPx) {
                 // Anywhere on the screen, as long as the drag is mostly upward
                 // and nothing under it (the scrubber) has taken it first.
@@ -707,7 +725,7 @@ private fun LockScreenChrome(
             Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
-                .padding(bottom = 27.dp),
+                .padding(bottom = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Above the card: the clock over the artwork, or, with the lyrics
@@ -792,12 +810,12 @@ private fun LockScreenChrome(
             // The card keeps its place either way, so the screen doesn't
             // change shape with the setting.
             if (!quickActions) Spacer(Modifier.height(QUICK_ACTION_SIZE)) else Row(
-                Modifier.fillMaxWidth().padding(horizontal = 49.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 41.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 if (torchAvailable) {
                     QuickAction(
-                        iconSize = DpSize(22.dp, 22.dp),
+                        iconSize = DpSize(27.dp, 27.dp),
                         icon = rememberVectorPainter(if (torchOn) SfSymbols.Monochrome.SFFlashlightOnFill else SfSymbols.Monochrome.SFFlashlightOffFill),
                         contentDescription = stringResource(R.string.lock_screen_flashlight),
                         active = torchOn,
@@ -810,7 +828,7 @@ private fun LockScreenChrome(
                 }
                 QuickAction(
                     icon = painterResource(R.drawable.ic_logo),
-                    iconSize = DpSize(28.dp, 18.dp),
+                    iconSize = DpSize(33.dp, 21.dp),
                     contentDescription = stringResource(R.string.lock_screen_open_app),
                     active = false,
                     haze = haze,
@@ -827,13 +845,28 @@ private val ClockEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 private const val CLOCK_SWITCH_MS = 650
 
-/** The share of the switch the motion blur lives in: after it starts, gone before it ends. */
-private const val CLOCK_BLUR_FROM = 0.08f
-private const val CLOCK_BLUR_TO = 0.68f
-private val CLOCK_BLUR_PEAK = 12.dp
+private val CLOCK_BLUR_PEAK = 4.dp
 
-/** Room round the clock for the motion blur to spill into. */
-private val CLOCK_MARGIN = 20.dp
+/** Room round each piece of the clock for the motion blur to spill into. */
+private val CLOCK_MARGIN = 12.dp
+
+private fun smooth(from: Float, to: Float, x: Float): Float {
+    val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * The blur follows the speed of the motion. The curve leaves at full speed, so
+ * it is let in gradually, and it is gone before the pieces settle.
+ */
+private fun clockSpeed(t: Float): Float {
+    val before = (t - 0.01f).coerceAtLeast(0f)
+    val after = (t + 0.01f).coerceAtMost(1f)
+    val speed = (ClockEasing.transform(after) - ClockEasing.transform(before)) / (after - before)
+    return speed * smooth(0.02f, 0.26f, t) * (1f - smooth(0.5f, 0.72f, t))
+}
+
+private val CLOCK_TOP_SPEED = (0..100).maxOf { clockSpeed(it / 100f) }
 
 /**
  * The clock, in the app's SF Pro: compact, the time and date on one line, or
@@ -913,15 +946,6 @@ private fun LockScreenClock(
 
     Layout(
         modifier = modifier
-            .graphicsLayer {
-                val x = (run.value - CLOCK_BLUR_FROM) / (CLOCK_BLUR_TO - CLOCK_BLUR_FROM)
-                val radius = if (x > 0f && x < 1f) sin(PI.toFloat() * x) * CLOCK_BLUR_PEAK.toPx() else 0f
-                renderEffect = if (radius > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    BlurEffect(radius, radius, TileMode.Decal)
-                } else {
-                    null
-                }
-            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -929,28 +953,28 @@ private fun LockScreenClock(
             ),
         content = {
             // Compact time, compact date, large time, large date: the order the layout reads.
-            Box {
+            Box(Modifier.padding(CLOCK_MARGIN)) {
                 if (backdrop != null) {
                     BlendedGlassText(time, smallTimeStyle, backdrop, veil = true)
                 } else {
                     Text(time, style = smallTimeStyle, color = Color.White.copy(alpha = 0.86f), modifier = Modifier.additiveChrome(true))
                 }
             }
-            Box {
+            Box(Modifier.padding(CLOCK_MARGIN)) {
                 if (backdrop != null) {
                     BlendedGlassText(date, smallDateStyle, backdrop, veil = false)
                 } else {
                     Text(date, style = smallDateStyle, color = VibrantChromeInk, modifier = Modifier.vibrantChrome(true))
                 }
             }
-            Box {
+            Box(Modifier.padding(CLOCK_MARGIN)) {
                 if (haze != null) {
                     GlassText(time, largeTimeStyle, haze, backdrop)
                 } else {
                     Text(time, style = largeTimeStyle, color = Color.White)
                 }
             }
-            Box {
+            Box(Modifier.padding(CLOCK_MARGIN)) {
                 if (backdrop != null) {
                     BlendedGlassText(date, largeDateStyle, backdrop, veil = true)
                 } else {
@@ -958,58 +982,80 @@ private fun LockScreenClock(
                 }
             }
         },
-    ) { measurables, constraints ->
-        val (smallTime, smallDate, largeTime, largeDate) =
-            measurables.map { it.measure(Constraints()) }
+    ) { measurables, _ ->
+        val pieces = measurables.map { it.measure(Constraints()) }
+        val (smallTime, smallDate, largeTime, largeDate) = pieces
         val p = progress().coerceIn(0f, 1f)
         val margin = CLOCK_MARGIN.roundToPx()
+        // Each piece's own size, without the room round it.
+        fun Placeable.w() = width - margin * 2
+        fun Placeable.h() = height - margin * 2
         val rowGap = 22.dp.roundToPx()
         val columnGap = LARGE_CLOCK_GAP.roundToPx()
-        val compactWidth = smallTime.width + rowGap + smallDate.width
-        val compactHeight = maxOf(smallTime.height, smallDate.height)
-        val largeWidth = maxOf(largeTime.width, largeDate.width)
-        val largeHeight = largeDate.height + columnGap + largeTime.height
-        val width = lerp(compactWidth, largeWidth, p) + margin * 2
-        val height = lerp(compactHeight, largeHeight, p) + margin * 2
+        val compactWidth = smallTime.w() + rowGap + smallDate.w()
+        val compactHeight = maxOf(smallTime.h(), smallDate.h())
+        val largeWidth = maxOf(largeTime.w(), largeDate.w())
+        val largeHeight = largeDate.h() + columnGap + largeTime.h()
+        val width = lerp(compactWidth, largeWidth, p)
+        val height = lerp(compactHeight, largeHeight, p)
         val compactLeft = (width - compactWidth) / 2
         val rtl = layoutDirection == LayoutDirection.Rtl
-        val timeX = compactLeft + if (rtl) smallDate.width + rowGap else 0
-        val dateX = compactLeft + if (rtl) 0 else smallTime.width + rowGap
+        val timeX = compactLeft + if (rtl) smallDate.w() + rowGap else 0
+        val dateX = compactLeft + if (rtl) 0 else smallTime.w() + rowGap
+        val timeFrom = IntOffset(timeX, compactHeight - smallTime.h())
+        val dateFrom = IntOffset(dateX, compactHeight - smallDate.h())
+        // Across, the large places are measured from the middle of the clock.
+        val timeTo = IntOffset((width - largeTime.w()) / 2, largeDate.h() + columnGap)
+        val dateTo = IntOffset((width - largeDate.w()) / 2, 0)
+        // How far each travels, grown size included: the one that goes less
+        // far moves slower, and blurs a little less.
+        fun travel(small: Placeable, large: Placeable, from: IntOffset, to: IntOffset): Float {
+            val dx = (to.x + large.w() / 2f - largeWidth / 2f) - (from.x + small.w() / 2f - width / 2f)
+            val dy = (to.y + large.h() / 2f) - (from.y + small.h() / 2f)
+            return hypot(dx, dy) + abs(large.h() - small.h())
+        }
+        val timeTravel = travel(smallTime, largeTime, timeFrom, timeTo)
+        val dateTravel = travel(smallDate, largeDate, dateFrom, dateTo)
+        val furthest = maxOf(timeTravel, dateTravel, 1f)
         // The two sizes of a piece share one travelling box, and cross over inside it.
         val mix = p * p * (3f - 2f * p)
-        layout(width, height) {
+        layout(width + margin * 2, height + margin * 2) {
             fun Placeable.PlacementScope.morph(
                 small: Placeable,
                 large: Placeable,
-                smallX: Int,
-                smallY: Int,
-                largeX: Int,
-                largeY: Int,
+                from: IntOffset,
+                to: IntOffset,
+                blur: Float,
             ) {
-                val x = lerp(smallX, largeX, p)
-                val y = lerp(smallY, largeY, p)
-                val w = lerp(small.width, large.width, p).toFloat()
-                val h = lerp(small.height, large.height, p).toFloat()
+                val x = margin + lerp(from.x, to.x, p)
+                val y = margin + lerp(from.y, to.y, p)
+                val w = lerp(small.w(), large.w(), p).toFloat()
+                val h = lerp(small.h(), large.h(), p).toFloat()
                 for ((piece, shown) in listOf(small to 1f - mix, large to mix)) {
                     if (shown <= 0f) continue
-                    piece.placeWithLayer(x, y) {
+                    val sx = w / piece.w()
+                    val sy = h / piece.h()
+                    piece.placeWithLayer(x - (margin * sx).roundToInt(), y - (margin * sy).roundToInt()) {
                         transformOrigin = TransformOrigin(0f, 0f)
-                        scaleX = w / piece.width
-                        scaleY = h / piece.height
+                        scaleX = sx
+                        scaleY = sy
                         alpha = shown
+                        val t = run.value
+                        val radius = if (t < 1f) {
+                            clockSpeed(t) / CLOCK_TOP_SPEED * blur * CLOCK_BLUR_PEAK.toPx()
+                        } else {
+                            0f
+                        }
+                        renderEffect = if (radius > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            BlurEffect(radius / sx, radius / sy, TileMode.Decal)
+                        } else {
+                            null
+                        }
                     }
                 }
             }
-            morph(
-                smallTime, largeTime,
-                timeX, margin + compactHeight - smallTime.height,
-                (width - largeTime.width) / 2, margin + largeDate.height + columnGap,
-            )
-            morph(
-                smallDate, largeDate,
-                dateX, margin + compactHeight - smallDate.height,
-                (width - largeDate.width) / 2, margin,
-            )
+            morph(smallTime, largeTime, timeFrom, timeTo, 0.65f + 0.35f * timeTravel / furthest)
+            morph(smallDate, largeDate, dateFrom, dateTo, 0.65f + 0.35f * dateTravel / furthest)
         }
     }
 }
@@ -1134,6 +1180,8 @@ private fun MediaCard(
     val liked = if (deviceLikes) song.localUri?.let { it in offlineLiked } == true
         else likeOverrides[song.videoId] == LikeStatus.LIKE
 
+    val volumeBar by AppSettings.lockScreenVolumeBar.collectAsStateWithLifecycle()
+
     LockScreenNowPlaying(
         song = song,
         isPlaying = isPlaying,
@@ -1164,13 +1212,15 @@ private fun MediaCard(
         lyricsOpen = lyricsOpen,
         onToggleLyrics = onToggleLyrics,
         swipe = swipe,
+        volumeBar = volumeBar,
         modifier = modifier
+            // The card is not an empty spot: a double tap on it doesn't lock.
+            .pointerInput(Unit) { detectTapGestures { } }
             .then(
                 if (backdrop != null) {
                     Modifier.lockLiquidGlass(
-                        backdrop, CardShape,
-                        blurRadius = 10.dp, lensHeight = 18.dp, lensAmount = 36.dp,
-                        tint = Color.Black.copy(alpha = 0.14f),
+                        backdrop, CardSquircle,
+                        blurRadius = 17.dp, lensHeight = 18.dp, lensAmount = 36.dp,
                     )
                 } else {
                     Modifier
@@ -1179,11 +1229,13 @@ private fun MediaCard(
                         .border(0.8.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.12f))), CardShape)
                 },
             )
-            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 6.dp),
+            .padding(top = 15.dp, bottom = 9.dp),
     )
 }
 
-private val QUICK_ACTION_SIZE = 52.dp
+private val QUICK_ACTION_SIZE = 57.dp
+
+private val CardSquircle = AppleSquircleShape(34.dp)
 
 /** A round glass button in the bottom corners — the flashlight and the camera. */
 @Composable
@@ -1203,8 +1255,7 @@ private fun QuickAction(
                 if (!active && backdrop != null) {
                     Modifier.lockLiquidGlass(
                         backdrop, CircleShape,
-                        blurRadius = 4.dp, lensHeight = 14.dp, lensAmount = 24.dp,
-                        tint = Color.Black.copy(alpha = 0.10f),
+                        blurRadius = 8.dp, lensHeight = 14.dp, lensAmount = 24.dp,
                     )
                 } else {
                     Modifier
@@ -1221,13 +1272,18 @@ private fun QuickAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // Dodged into the glass as the card's glyphs are, so the cover's
-        // colour comes through. Lit, the torch is solid black on white.
+        // Solid white on liquid glass, as Apple draws them. Without it, dodged
+        // into the glass as the card's glyphs are. Lit, black on white.
+        val dodged = backdrop == null && !active
         Icon(
             painter = icon,
             contentDescription = contentDescription,
-            tint = if (active) Color.Black else VibrantChromeInk,
-            modifier = Modifier.size(iconSize).vibrantChrome(!active),
+            tint = when {
+                active -> Color.Black
+                dodged -> VibrantChromeInk
+                else -> Color.White
+            },
+            modifier = Modifier.size(iconSize).vibrantChrome(dodged),
         )
     }
 }

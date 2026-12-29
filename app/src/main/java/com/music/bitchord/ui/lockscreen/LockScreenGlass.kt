@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -62,8 +63,10 @@ internal val lockBackdropDraw: ContentDrawScope.() -> Unit = {
     drawContent()
 }
 
+private const val GLASS_LIGHT = 0.09f
+
 /** Light from straight above, rather than the library's slanted 45 degrees. */
-private val TopHighlight = Highlight(width = 0.8.dp, style = HighlightStyle.Default(angle = 90f))
+private val TopHighlight = Highlight(width = 0.8.dp, style = HighlightStyle.Default(angle = 90f, falloff = 3.5f))
 
 /** A pane of liquid glass over the sleeve: blur, refraction at the rim, top light. */
 internal fun Modifier.lockLiquidGlass(
@@ -72,18 +75,18 @@ internal fun Modifier.lockLiquidGlass(
     blurRadius: Dp,
     lensHeight: Dp,
     lensAmount: Dp,
-    tint: Color,
 ): Modifier = drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
         colorControls(saturation = 1.5f)
         blur(blurRadius.toPx())
-        lens(lensHeight.toPx(), lensAmount.toPx(), depthEffect = true, chromaticAberration = true)
+        lens(lensHeight.toPx(), lensAmount.toPx(), depthEffect = true)
     },
     highlight = { TopHighlight },
     shadow = { Shadow.Default },
-    onDrawSurface = { drawRect(tint) },
+    // A little white added to what is behind, so the pane reads as lit.
+    onDrawSurface = { drawRect(Color.White.copy(alpha = GLASS_LIGHT), blendMode = BlendMode.Plus) },
 )
 
 /** A line of text as an outline, and the box round it. */
@@ -178,15 +181,20 @@ uniform shader sharp;
 uniform shader bevel;
 uniform float refraction;
 uniform float reach;
+uniform float pad;
+uniform float margin;
 
 float4 main(float2 p) {
-    float mask = sharp.eval(p).a;
+    // The blur pads the layer: the glyphs sit [pad] in from its corner, and
+    // [margin] in from the masks'.
+    float2 m = p - float2(pad, pad) + float2(margin, margin);
+    float mask = sharp.eval(m).a;
     if (mask <= 0.0) return float4(0.0);
     float2 slope = float2(
-        bevel.eval(p + float2(reach, 0.0)).a - bevel.eval(p - float2(reach, 0.0)).a,
-        bevel.eval(p + float2(0.0, reach)).a - bevel.eval(p - float2(0.0, reach)).a
+        bevel.eval(m + float2(reach, 0.0)).a - bevel.eval(m - float2(reach, 0.0)).a,
+        bevel.eval(m + float2(0.0, reach)).a - bevel.eval(m - float2(0.0, reach)).a
     );
-    float edge = clamp((1.0 - bevel.eval(p).a) * 2.0, 0.0, 1.0);
+    float edge = clamp((1.0 - bevel.eval(m).a) * 2.0, 0.0, 1.0);
     float2 shift = slope * refraction * edge;
     float4 colour = content.eval(p + shift);
     colour.r = content.eval(p + shift * 1.12).r;
@@ -196,7 +204,7 @@ float4 main(float2 p) {
     float2 normal = len > 0.0001 ? slope / len : float2(0.0);
     // The slope points into the glyph: downwards along a top edge.
     float light = normal.y > 0.0 ? normal.y : -normal.y * 0.45;
-    colour.rgb += float3(edge * edge * light * light * 0.8);
+    colour.rgb += float3(edge * edge * light * light * light * 0.8);
     colour.rgb = min(colour.rgb, float3(1.0));
     return colour * mask;
 }
@@ -204,17 +212,20 @@ float4 main(float2 p) {
 
 /** The glyphs drawn white, softened by [blurPx] when it is above zero. */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun glyphMask(glyphs: LockGlyphs, blurPx: Float): BitmapShader {
+private fun glyphMask(glyphs: LockGlyphs, blurPx: Float, margin: Int): BitmapShader {
     val bitmap = android.graphics.Bitmap.createBitmap(
-        glyphs.size.width,
-        glyphs.size.height,
+        glyphs.size.width + margin * 2,
+        glyphs.size.height + margin * 2,
         android.graphics.Bitmap.Config.ARGB_8888,
     )
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         if (blurPx > 0f) maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
     }
-    android.graphics.Canvas(bitmap).drawPath(glyphs.outline, paint)
+    android.graphics.Canvas(bitmap).apply {
+        translate(margin.toFloat(), margin.toFloat())
+        drawPath(glyphs.outline, paint)
+    }
     return BitmapShader(bitmap, Shader.TileMode.DECAL, Shader.TileMode.DECAL)
 }
 
@@ -223,8 +234,9 @@ private fun glyphMask(glyphs: LockGlyphs, blurPx: Float): BitmapShader {
 @Composable
 internal fun LiquidGlyphPane(glyphs: LockGlyphs, backdrop: LayerBackdrop, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
-    val sharp = remember(glyphs) { glyphMask(glyphs, 0f) }
-    val bevel = remember(glyphs, density) { glyphMask(glyphs, with(density) { 6.dp.toPx() }) }
+    val margin = with(density) { 12.dp.roundToPx() }
+    val sharp = remember(glyphs, margin) { glyphMask(glyphs, 0f, margin) }
+    val bevel = remember(glyphs, density) { glyphMask(glyphs, with(density) { 6.dp.toPx() }, margin) }
     Box(
         modifier.drawPlainBackdrop(
             backdrop = backdrop,
@@ -232,11 +244,14 @@ internal fun LiquidGlyphPane(glyphs: LockGlyphs, backdrop: LayerBackdrop, modifi
             effects = {
                 colorControls(saturation = 1.5f)
                 blur(5.dp.toPx())
+                val pad = padding
                 runtimeShaderEffect("LockGlyphGlass", GLYPH_GLASS_SHADER, "content") {
                     asAndroidRuntimeShader().setInputShader("sharp", sharp)
                     asAndroidRuntimeShader().setInputShader("bevel", bevel)
                     setFloatUniform("refraction", 38.dp.toPx())
                     setFloatUniform("reach", 2.dp.toPx())
+                    setFloatUniform("pad", pad)
+                    setFloatUniform("margin", margin.toFloat())
                 }
             },
         ),
