@@ -34,6 +34,7 @@ import com.music.bitchord.mixed.BeatGrid
 import com.music.bitchord.mixed.MixedAnalysis
 import com.music.bitchord.mixed.MixedJoin
 import com.music.bitchord.mixed.MixedPlayback
+import com.music.bitchord.mixed.MixedRenders
 import com.music.bitchord.playback.smart.MixWaveform
 import com.music.bitchord.playback.smart.TrackAnalysis
 import com.music.bitchord.playback.smart.TransitionPlan
@@ -490,7 +491,7 @@ class CrossfadeController(
 
     /** A mixed playlist's song is measured by its own analysis, which may be there before the player's is. */
     private fun mixedAnalysisFor(item: MediaItem): TrackAnalysis =
-        MixedAnalysis.analysisOf(item.mediaId) ?: analysisFor(item)
+        MixedAnalysis.analysisAt(item.mediaId, MixedRenders.rateOf(item.localConfiguration?.uri?.toString())) ?: analysisFor(item)
 
     private var fadeStartedAt = 0L
 

@@ -46,7 +46,6 @@ object MixedPlayback {
     fun activate(playlistId: String?) {
         if (active == playlistId) return
         active = playlistId
-        MixedSpeeds.load(playlistId?.let { MixedPlaylists.get(it) })
     }
 
     fun activeId(): String? = active
@@ -253,7 +252,7 @@ object MixedPlayback {
         if (!mix.usesLoops) return null
         val outBeat = mix.beatSec
         // Counted on the grid the playlist measured, when it has one, not on the player's own analysis.
-        val inBeat = BeatGrid.of(MixedAnalysis.analysisOf(incoming.trackId) ?: incoming, outgoing = false).beatSec
+        val inBeat = BeatGrid.of(incoming, outgoing = false).beatSec
         if (outBeat <= 0.0 || inBeat <= 0.0) return null
 
         val bars = mix.bars.coerceAtLeast(1)

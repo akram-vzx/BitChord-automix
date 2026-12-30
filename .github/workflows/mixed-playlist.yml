@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: dev-test-1
-  RELEASE_NAME: dev test 1
+  RELEASE_TAG: dev-test-2
+  RELEASE_NAME: dev test 2
 
 jobs:
   build-mix-release:

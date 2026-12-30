@@ -39,7 +39,18 @@ data class MixedPlaylist(
     /** Pairs whose mix the listener cancelled or removed: nothing is analysed or built for them until asked. */
     val declined: Set<String> = emptySet(),
 ) {
-    fun rateOf(song: Song): Double = if (MixedSpeeds.ENABLED) speeds[song.videoId] ?: 1.0 else 1.0
+    fun rateOf(song: Song): Double = speeds[song.videoId] ?: 1.0
+
+    /** [song] as this playlist plays it: from its rendered file, and as long as that is, when its speed was changed. */
+    fun played(song: Song): Song {
+        val rate = rateOf(song)
+        if (rate == 1.0 || song.localUri == null) return song
+        val render = MixedRenders.uriFor(song.videoId, rate) ?: return song
+        return song.copy(localUri = render, durationText = MixedRenders.scaledClock(song.durationText, rate))
+    }
+
+    /** False while [song] has a changed speed whose file has not been made yet. */
+    fun isRendered(song: Song): Boolean = rateOf(song) == 1.0 || MixedRenders.uriFor(song.videoId, rateOf(song)) != null
 
     val browseId: String get() = MixedPlaylists.PREFIX + id
     val ready: List<Song> get() = songs.filter { it.localUri != null }
@@ -73,6 +84,7 @@ object MixedPlaylists {
         if (this::appContext.isInitialized) return
         appContext = context.applicationContext
         MixedAnalysis.init(appContext)
+        MixedRenders.init(appContext)
         _playlists.value = read(appContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null))
         // The model they are measured with is fetched now, so that it is here when a song is.
         if (_playlists.value.isNotEmpty()) MixedModel.prefetch(appContext)
@@ -111,7 +123,9 @@ object MixedPlaylists {
         val have = playlist.songs.map { it.videoId }.toSet()
         val fresh = songs.distinctBy { it.videoId }.filter { it.videoId !in have }
         if (fresh.isEmpty()) return
-        val prepared = fresh.map { song ->
+        val prepared = fresh.map { raw ->
+            // A song handed over while it is playing sped up brings the rendered file with it.
+            val song = if (MixedRenders.isRender(raw.localUri)) raw.copy(localUri = null, durationText = MixedRenders.scaledClock(raw.durationText, 1.0 / MixedRenders.rateOf(raw.localUri))) else raw
             if (song.localUri != null) song
             else {
                 val saved = Downloads.verifiedSavedUri(song.videoId)
@@ -134,6 +148,7 @@ object MixedPlaylists {
             val trimmed = playlist.copy(
                 songs = playlist.songs.filterIndexed { i, _ -> i != index },
                 transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == gone } },
+                speeds = playlist.speeds - gone,
                 declined = playlist.declined.filterNot { key -> key.split(">").any { it == gone } }.toSet(),
             )
             pruned(trimmed)
@@ -291,7 +306,12 @@ object MixedPlaylists {
      * file for a waveform or a measurement does not, so those ask here.
      */
     fun currentUri(song: Song): String? =
-        Downloads.verifiedSavedUri(song.videoId) ?: song.localUri?.takeUnless { Downloads.isMissingLocalFile(it) }
+        song.localUri?.takeIf { MixedRenders.isRender(it) && !Downloads.isMissingLocalFile(it) } ?: originalUri(song)
+
+    /** As [currentUri], but always the downloaded file, whatever speed the song is played at. */
+    fun originalUri(song: Song): String? =
+        Downloads.verifiedSavedUri(song.videoId)
+            ?: song.localUri?.takeUnless { MixedRenders.isRender(it) || Downloads.isMissingLocalFile(it) }
 
     /** Songs remembered at an address the downloads no longer give are moved to the one they do. */
     fun refreshUris() {
@@ -319,35 +339,49 @@ object MixedPlaylists {
     // ---- storage ---------------------------------------------------------------
 
     /**
-     * Plays [videoId] at [rate] times its own speed in this playlist, and re-tunes the joins on either side of it
-     * so the songs next to it are matched to the tempo it now has.
+     * Keeps [rate] as the speed of [videoId] in this playlist and moves the joins on either side of it to match.
+     * Only [MixedRenders] calls this, once the song's file at that speed exists.
      */
-    fun setSpeed(id: String, videoId: String, rate: Double) {
+    internal fun setSpeed(id: String, videoId: String, rate: Double) {
         update(id) { playlist ->
             val speeds = HashMap(playlist.speeds)
-            if (kotlin.math.abs(rate - 1.0) < 1e-4) speeds.remove(videoId) else speeds[videoId] = rate.coerceIn(0.5, 2.0)
-            retuned(playlist.copy(speeds = speeds))
-        }
-        if (MixedPlayback.activeId() == id) {
-            MixedSpeeds.load(get(id))
-            MixedSpeeds.onChanged?.invoke()
+            if (rate == 1.0) speeds.remove(videoId) else speeds[videoId] = rate
+            retuned(playlist, playlist.copy(speeds = speeds))
         }
     }
 
-    /** Every join's tempo rate worked out again from the songs' tempi and the speeds they are given here. */
-    private fun retuned(playlist: MixedPlaylist): MixedPlaylist {
-        val joins = LinkedHashMap(playlist.transitions)
-        playlist.songs.zipWithNext().forEach { (a, b) ->
-            val key = pairKey(a, b)
-            val join = joins[key] ?: return@forEach
-            val mix = join.mix ?: return@forEach
-            val first = MixedAnalysis.analysisOf(a.videoId) ?: return@forEach
-            val second = MixedAnalysis.analysisOf(b.videoId) ?: return@forEach
-            val outRate = playlist.rateOf(a)
-            val tuned = MixedBuilder.withTempo(mix, BeatGrid.of(first, outgoing = true).bpm * outRate, BeatGrid.of(second, outgoing = false).bpm)
-            joins[key] = join.copy(mix = tuned.copy(incomingRate = tuned.incomingRate / outRate))
+    /**
+     * Every join's places and tempo rate moved from the speeds of [before] to those of [after]: a place in a song
+     * played faster comes proportionally sooner, and the incoming song is matched to the tempi as they now are.
+     */
+    private fun retuned(before: MixedPlaylist, after: MixedPlaylist): MixedPlaylist {
+        val songs = after.songs.associateBy { it.videoId }
+        fun moved(key: String, join: MixTransition): MixTransition {
+            val mix = join.mix ?: return join
+            val a = songs[key.substringBefore('>')] ?: return join
+            val b = songs[key.substringAfter('>')] ?: return join
+            val outScale = before.rateOf(a) / after.rateOf(a)
+            val inScale = before.rateOf(b) / after.rateOf(b)
+            if (outScale == 1.0 && inScale == 1.0) return join
+            val placed = mix.copy(
+                outStartSec = mix.outStartSec * outScale,
+                beatSec = mix.beatSec * outScale,
+                seconds = mix.seconds * outScale,
+                inCueSec = mix.inCueSec * inScale,
+            )
+            val first = MixedAnalysis.analysisOf(a.videoId)?.atRate(after.rateOf(a))
+            val second = MixedAnalysis.analysisOf(b.videoId)?.atRate(after.rateOf(b))
+            val tuned = if (first == null || second == null) placed else MixedBuilder.withTempo(
+                placed,
+                BeatGrid.of(first, outgoing = true).bpm,
+                BeatGrid.of(second, outgoing = false).bpm,
+            )
+            return join.copy(mix = tuned)
         }
-        return playlist.copy(transitions = joins)
+        // The joins set aside for songs pulled apart move too, for when they are put together again.
+        val memory = stashOf(after.id)
+        synchronized(memory) { memory.entries.forEach { it.setValue(moved(it.key, it.value)) } }
+        return after.copy(transitions = after.transitions.mapValues { moved(it.key, it.value) })
     }
 
     private fun update(id: String, block: (MixedPlaylist) -> MixedPlaylist) =

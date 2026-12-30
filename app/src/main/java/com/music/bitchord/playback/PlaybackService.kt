@@ -2635,9 +2635,19 @@ class PlaybackService : MediaLibraryService() {
             active = { requireNotNull(player) },
             standby = { requireNotNull(spare) },
             onHandoff = ::adoptPlayer,
-            analysisFor = { item -> trackAnalyzer.analysisFor(item.mediaId) },
+            // A mixed playlist's rendered copy of a song is read by scaling what was measured on the song;
+            // Automix's own analyzer, which keys by the song, never sees the copy.
+            analysisFor = { item ->
+                val uri = item.localConfiguration?.uri?.toString()
+                if (com.music.bitchord.mixed.MixedRenders.isRender(uri)) {
+                    com.music.bitchord.mixed.MixedAnalysis.analysisAt(item.mediaId, com.music.bitchord.mixed.MixedRenders.rateOf(uri))
+                        ?: com.music.bitchord.playback.smart.TrackAnalysis(trackId = item.mediaId)
+                } else {
+                    trackAnalyzer.analysisFor(item.mediaId)
+                }
+            },
             requestAnalysis = { item, durationMs ->
-                item.localConfiguration?.uri?.let { uri ->
+                item.localConfiguration?.uri?.takeUnless { com.music.bitchord.mixed.MixedRenders.isRender(it.toString()) }?.let { uri ->
                     trackAnalyzer.request(item.mediaId, uri, durationMs / 1000.0)
                 }
             },

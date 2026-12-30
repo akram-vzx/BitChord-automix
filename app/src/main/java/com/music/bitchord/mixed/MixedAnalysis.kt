@@ -75,8 +75,22 @@ object MixedAnalysis {
 
     fun analysisOf(videoId: String): TrackAnalysis? = memory[videoId]?.takeIf { it.isUsable }
 
+    /** Already scaled results, by song and speed. */
+    private val scaled = ConcurrentHashMap<Pair<String, Double>, Pair<TrackAnalysis, TrackAnalysis>>()
+
+    /** What was measured, as it reads on a file played at [rate] times the song's speed. */
+    fun analysisAt(videoId: String, rate: Double): TrackAnalysis? {
+        val own = analysisOf(videoId) ?: return null
+        if (rate == 1.0) return own
+        scaled[videoId to rate]?.let { if (it.first === own) return it.second }
+        return own.atRate(rate).also { scaled[videoId to rate] = own to it }
+    }
+
+    /** For [song] as the file it names plays it: a rendered file is scaled, nothing is measured again. */
+    fun analysisOf(song: Song): TrackAnalysis? = analysisAt(song.videoId, MixedRenders.rateOf(song.localUri))
+
     fun tempoOf(song: Song): SongTempo? {
-        val analysis = analysisOf(song.videoId) ?: return null
+        val analysis = analysisOf(song) ?: return null
         return SongTempo(analysis.bpm, Camelot.parse(analysis.key), analysis.key)
     }
 
@@ -114,9 +128,10 @@ object MixedAnalysis {
 
     private fun add(songs: List<Song>, atFront: Boolean) {
         if (!this::appContext.isInitialized) return
+        // Measured on the downloaded file only, never on a rendered one.
         val wanted = songs.filter {
             it.localUri != null && analysisOf(it.videoId) == null && it.videoId !in gaveUp
-        }
+        }.map { if (MixedRenders.isRender(it.localUri)) it.copy(localUri = MixedPlaylists.originalUri(it)) else it }
         if (wanted.isEmpty()) return
         synchronized(lock) {
             val running = current
@@ -183,7 +198,7 @@ object MixedAnalysis {
         if (id in gaveUp || memory[id]?.isUsable == true) return
         warm(listOf(song))
         if (memory[id]?.isUsable == true) return
-        val uri = MixedPlaylists.currentUri(song)
+        val uri = MixedPlaylists.originalUri(song)
         if (uri == null) {
             logMixed("no readable file for $id; left as it is")
             gaveUp.add(id)

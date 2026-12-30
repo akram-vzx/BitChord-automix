@@ -162,6 +162,13 @@ fun MixedPlaylistScreen(
     var sortPending by remember { mutableStateOf<List<Song>?>(null) }
 
     val songs = playlist.songs
+    // The same songs as they are played: one whose speed was changed names its rendered file.
+    val renderRevision by MixedRenders.revision.collectAsStateWithLifecycle()
+    val played = remember(playlist, renderRevision) { songs.map(playlist::played) }
+    val rendering by MixedRenders.progress.collectAsStateWithLifecycle()
+    var speeding by remember { mutableStateOf<String?>(null) }
+    var speedJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var speedHidden by remember { mutableStateOf(false) }
     val ids = songs.map { it.videoId to it.localUri }
     LaunchedEffect(ids) { MixedAnalysis.warm(songs) }
     LaunchedEffect(Unit) {
@@ -169,8 +176,8 @@ fun MixedPlaylistScreen(
     }
 
     val editorPair = editing?.let { (from, to) ->
-        val a = songs.firstOrNull { it.videoId == from }
-        val b = songs.firstOrNull { it.videoId == to }
+        val a = played.firstOrNull { it.videoId == from }
+        val b = played.firstOrNull { it.videoId == to }
         if (a != null && b != null) a to b else null
     }
     BackHandler(enabled = editorPair == null) { onBack() }
@@ -199,7 +206,7 @@ fun MixedPlaylistScreen(
     var dragDelta by remember { mutableFloatStateOf(0f) }
     val dragTarget = if (dragFrom >= 0) (dragFrom + (dragDelta / itemPx).roundToInt()).coerceIn(0, (songs.size - 1).coerceAtLeast(0)) else -1
 
-    val readySongs = songs.filter { it.localUri != null }
+    val readySongs = played.filter { it.localUri != null }
     val minutes = readySongs.sumOf { MixedAnalysis.listedSeconds(it) }.div(60.0).roundToInt()
     val pending = songs.count { it.localUri == null }
     val status = when {
@@ -247,7 +254,7 @@ fun MixedPlaylistScreen(
             val first = songs[i]
             val second = songs[i + 1]
             val mix = playlist.transitionBetween(first, second).mix ?: continue
-            MixWaveCache.warm(context, first, second, mix)
+            MixWaveCache.warm(context, playlist.played(first), playlist.played(second), mix)
             warmed++
         }
     }
@@ -290,7 +297,7 @@ fun MixedPlaylistScreen(
             if (songs.isEmpty()) {
                 item(key = "empty") {
                     Text(
-                        "No songs yet. Open the ⋮ menu of any song, choose Add to playlist and tick this playlist. Each song is downloaded first, then Automix analyzes each pair of neighbouring songs and mixes them.",
+                        "No songs yet. Open the ⋮ menu of any song, choose Add to playlist and tick this playlist. Each song is downloaded and analyzed first; then tap No mix between two songs to mix them.",
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
                         color = palette.onBackgroundVariant,
                         fontSize = 15.sp,
@@ -319,9 +326,9 @@ fun MixedPlaylistScreen(
                 ) {
                     SongRow(
                         palette = palette,
-                        song = song,
+                        song = played[index],
                         // The tempo the song is played at: its own, times the speed it was given in this playlist.
-                        tempo = MixedAnalysis.tempoOf(song)?.let { it.copy(bpm = it.bpm * playlist.rateOf(song)) },
+                        tempo = MixedAnalysis.tempoOf(played[index]),
                         analysing = song.videoId in working && MixedAnalysis.tempoOf(song) == null,
                         download = downloads[song.videoId],
                         isCurrent = song.videoId == currentVideoId,
@@ -440,6 +447,64 @@ fun MixedPlaylistScreen(
                     null
                 },
                 onDismiss = { held = null },
+                onSpeed = if (at.own && at.song.localUri != null && MixedAnalysis.analysisOf(at.song.videoId) != null) {
+                    { speeding = at.song.videoId }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
+    speeding?.let { id ->
+        val index = songs.indexOfFirst { it.videoId == id }
+        val song = songs.getOrNull(index)
+        val own = MixedAnalysis.analysisOf(id)
+        if (song == null || own == null) {
+            speeding = null
+        } else {
+            fun neighbour(other: Song) =
+                SpeedNeighbour(other, MixedAnalysis.analysisAt(other.videoId, playlist.rateOf(other))?.bpm)
+            MixedSpeedSheet(
+                hazeState = hazeState,
+                baseBpm = own.bpm,
+                initialRate = playlist.rateOf(song),
+                previous = songs.getOrNull(index - 1)?.let(::neighbour),
+                next = songs.getOrNull(index + 1)?.let(::neighbour),
+                onSave = { rate ->
+                    speeding = null
+                    val before = playlist.rateOf(song)
+                    val wanted = MixedRenders.normalise(rate)
+                    if (wanted != before && speedJob?.isActive != true) {
+                        speedHidden = false
+                        speedJob = MixedRenders.apply(playlist.id, song, wanted) { done ->
+                            speedJob = null
+                            // What is queued for this playlist moves to the new file.
+                            val now = MixedPlaylists.get(playlist.id)
+                            if (done && now != null && MixedPlayback.activeId() == playlist.id) {
+                                host.retune(now.played(song), before / wanted)
+                            }
+                        }
+                    }
+                },
+                onDismiss = { speeding = null },
+            )
+        }
+    }
+    rendering?.let { progress ->
+        if (speedJob != null && !speedHidden) {
+            MixedProgressAlert(
+                hazeState = hazeState,
+                title = "Changing speed",
+                line = "Making the new file ${(progress.fraction * 100).roundToInt()}%",
+                detail = "\u201c${progress.title}\u201d",
+                cancelLabel = "Cancel",
+                onCancel = {
+                    speedJob?.cancel()
+                    speedJob = null
+                },
+                fraction = progress.fraction,
+                onHide = { speedHidden = true },
             )
         }
     }
@@ -705,7 +770,12 @@ private fun SongRow(
                     Text("Downloading", fontSize = 13.sp, color = palette.onBackgroundVariant)
                 }
                 tempo != null -> {
-                    Text(MixOrdering.bpmLabel(tempo.bpm), fontSize = 14.sp, color = palette.onBackground)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val rate = MixedRenders.rateOf(song.localUri)
+                        SpeedBadge(rate)
+                        if (rate != 1.0) Spacer(Modifier.width(5.dp))
+                        Text(MixOrdering.bpmLabel(tempo.bpm), fontSize = 14.sp, color = palette.onBackground)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         tempo.key?.let { CamelotBadge(it); Spacer(Modifier.width(6.dp)) }
                         Text(formatDuration(song.durationText), fontSize = 14.sp, color = palette.onBackgroundVariant)
@@ -750,12 +820,13 @@ private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String
             .height(PILL_H)
             .drawBehind {
                 // The link between the artworks is the pill's own colour.
-                val x = 4.dp.toPx() + 48.dp.toPx() + 28.dp.toPx()
+                // Under the middle of the artwork: the row's start padding and half the cover.
+                val x = 16.dp.toPx() + 28.dp.toPx()
                 drawLine(pillColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(56.dp))
+        Spacer(Modifier.width(20.dp))
         Row(
             Modifier
                 .height(40.dp)

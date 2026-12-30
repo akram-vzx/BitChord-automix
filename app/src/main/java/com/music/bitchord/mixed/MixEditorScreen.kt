@@ -73,6 +73,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -173,8 +174,8 @@ fun MixEditorScreen(
     val loopNote by MixedPlayback.loopNote.collectAsStateWithLifecycle()
 
     val stored = playlists.firstOrNull { it.id == playlistId }?.transitionBetween(from, to)
-    val analysisA = MixedAnalysis.analysisOf(from.videoId)
-    val analysisB = MixedAnalysis.analysisOf(to.videoId)
+    val analysisA = MixedAnalysis.analysisOf(from)
+    val analysisB = MixedAnalysis.analysisOf(to)
     val durationA = remember(from.videoId, analysisA) { analysisA?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from) }
     val durationB = remember(to.videoId, analysisB) { analysisB?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to) }
     // Each song's beat as one steady pattern, from the side it is mixed on.
@@ -1478,17 +1479,13 @@ private fun BeatmatchRow(
     onBarMagnet: (Boolean) -> Unit,
 ) {
     val rate = mix.incomingRate
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val switchColors = SwitchDefaults.colors(checkedTrackColor = GREEN, checkedThumbColor = Color.White)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("BPM match", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-            Switch(checked = mix.tempoMatch, onCheckedChange = onBeatmatch, colors = switchColors)
-        }
         val note = when {
+            abs(outBpm - inBpm) < 0.01 -> "Already matched: both songs are at ${exactBpm(outBpm)} BPM."
             !mix.tempoMatch -> "Off: the next song plays at its own tempo."
             abs(rate - 1.0) < 0.001 && MixTempo.match(outBpm, inBpm).matched ->
-                "The tempos agree (${outBpm.roundToInt()} and ${inBpm.roundToInt()} BPM), so nothing is stretched."
+                "Already matched (${exactBpm(outBpm)} and ${exactBpm(inBpm)} BPM), so nothing is stretched."
             abs(rate - 1.0) < 0.001 ->
                 "The tempos are too far apart to match (${outBpm.roundToInt()} → ${inBpm.roundToInt()} BPM), so the next song plays at its own."
             else -> {
@@ -1496,29 +1493,35 @@ private fun BeatmatchRow(
                 "The next song is ${if (percent >= 0) "sped up" else "slowed down"} ${"%.1f".format(abs(percent))}% to ${outBpm.roundToInt()} BPM."
             }
         }
-        Text(note, fontSize = 12.sp, color = dim, modifier = Modifier.padding(top = 4.dp))
+        SwitchLine("BPM match", note, mix.tempoMatch, onBeatmatch, switchColors)
         Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Beat magnet", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-            Switch(checked = mix.beatMagnet, onCheckedChange = onBeatMagnet, colors = switchColors)
-        }
-        Text(
+        SwitchLine(
+            "Beat magnet",
             if (mix.beatMagnet) "Dragging snaps from beat to beat." else "Off: dragging doesn't snap to the beat.",
-            fontSize = 12.sp,
-            color = dim,
-            modifier = Modifier.padding(top = 4.dp),
+            mix.beatMagnet,
+            onBeatMagnet,
+            switchColors,
         )
         Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Bar magnet", fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-            Switch(checked = mix.barMagnet, onCheckedChange = onBarMagnet, colors = switchColors)
-        }
-        Text(
+        SwitchLine(
+            "Bar magnet",
             if (mix.barMagnet) "Dragging snaps from bar line to bar line." else "Off: dragging doesn't snap to bar lines.",
-            fontSize = 12.sp,
-            color = dim,
-            modifier = Modifier.padding(top = 4.dp),
+            mix.barMagnet,
+            onBarMagnet,
+            switchColors,
         )
+    }
+}
+
+/** A switch with its name, and what it does right under the name. */
+@Composable
+private fun SwitchLine(label: String, note: String, checked: Boolean, onChange: (Boolean) -> Unit, colors: SwitchColors) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text(note, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange, colors = colors)
     }
 }
 

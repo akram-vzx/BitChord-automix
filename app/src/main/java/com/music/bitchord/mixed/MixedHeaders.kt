@@ -55,11 +55,14 @@ internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Do
             Text(song.artist, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(
-                if (analysis != null) "${analysis.bpm.roundToInt()} bpm" else "\u2026",
-                fontSize = 13.5.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                SpeedBadge(MixedRenders.rateOf(song.localUri))
+                Text(
+                    if (analysis != null) "${analysis.bpm.roundToInt()} bpm" else "\u2026",
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (key != null) {
                     val keyColor = CamelotColors.of(key)

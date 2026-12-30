@@ -60,14 +60,14 @@ object MixWaveCache {
 
     /** The whole song at a few bins a second: enough to see where the blend sits in it, cheap to keep. */
     suspend fun overview(context: Context, song: Song, durationSec: Double): MixWaveform.Bands? {
-        overviews[song.videoId]?.let { return it }
+        overviews[idOf(song)]?.let { return it }
         val uri = MixedPlaylists.currentUri(song) ?: return null
         if (durationSec <= 1.0) return null
         val bins = durationSec.toInt().coerceIn(48, 400)
         val bands = guarded(OVERVIEW_TIMEOUT_MS) {
             MixedAnalyzer.get(context).mixWaveform(song.videoId, Uri.parse(uri), durationSec, 0.0, durationSec, bins)
         } ?: return null
-        overviews[song.videoId] = bands
+        overviews[idOf(song)] = bands
         return bands
     }
 
@@ -109,8 +109,8 @@ object MixWaveCache {
 
     /** Decodes, ahead of the editor opening, the stretches of both songs that it will want to show for [mix]. */
     suspend fun warm(context: Context, from: Song, to: Song, mix: ManualMix) {
-        val durationA = MixedAnalysis.analysisOf(from.videoId)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from)
-        val durationB = MixedAnalysis.analysisOf(to.videoId)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to)
+        val durationA = MixedAnalysis.analysisOf(from)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(from)
+        val durationB = MixedAnalysis.analysisOf(to)?.duration?.takeIf { it > 1.0 } ?: MixedAnalysis.listedSeconds(to)
         val lead = mix.lengthSec * VIEW_LEAD_FRACTION
         load(context, from, durationA, mix.outStartSec - lead - 4.0, mix.outStartSec + mix.lengthSec + lead + 4.0)
         val leadIn = lead * mix.incomingRate
@@ -119,7 +119,10 @@ object MixWaveCache {
 
     private fun fromFor(needFrom: Double) = (kotlin.math.floor(max(0.0, needFrom - MARGIN) / STEP) * STEP).coerceAtLeast(0.0)
     private fun toFor(needTo: Double) = kotlin.math.ceil((needTo + MARGIN) / STEP) * STEP
-    private fun keyFor(song: Song, needFrom: Double, needTo: Double) = "${song.videoId}|${fromFor(needFrom).toInt()}|${toFor(needTo).toInt()}"
+    private fun keyFor(song: Song, needFrom: Double, needTo: Double) = "${idOf(song)}|${fromFor(needFrom).toInt()}|${toFor(needTo).toInt()}"
+
+    /** A song at another speed is another waveform. */
+    private fun idOf(song: Song) = "${song.videoId}@${MixedRenders.rateOf(song.localUri)}"
 
     /** What is already decoded for that stretch, if anything — without decoding it. */
     fun peek(song: Song, needFrom: Double, needTo: Double): WaveSlice? {

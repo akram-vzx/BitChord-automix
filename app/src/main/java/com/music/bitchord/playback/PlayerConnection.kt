@@ -854,7 +854,12 @@ fun Song.toMediaItem(): MediaItem {
     // [MediaItem.toSong], so an item waiting in the live queue can carry a URI
     // that has become stale since it was created. Checking only the lookup
     // leaves that path unguarded.
-    val offlineUri = localUri?.takeUnless(Downloads::isMissingLocalFile)
+    // A mixed playlist's sped-up or slowed copy of a song is for that playlist only: anywhere else the song's
+    // own file plays, whatever this row remembers.
+    val ownUri = localUri?.takeUnless {
+        com.music.bitchord.mixed.MixedRenders.isRender(it) && com.music.bitchord.mixed.MixedPlayback.activeId() == null
+    }
+    val offlineUri = ownUri?.takeUnless(Downloads::isMissingLocalFile)
         ?: Downloads.verifiedSavedUri(videoId)
     val uriString = offlineUri ?: when {
         videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId

@@ -3,7 +3,12 @@ package com.music.bitchord.mixed
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -11,6 +16,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** Beside the tempo of a song whose speed was changed: two arrows, up for faster and down for slower. */
+@Composable
+internal fun SpeedBadge(rate: Double, modifier: Modifier = Modifier) {
+    if (rate == 1.0) return
+    Box(
+        modifier = modifier
+            .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+            .padding(1.dp),
+    ) {
+        Icon(
+            if (rate > 1.0) Icons.Rounded.KeyboardDoubleArrowUp else Icons.Rounded.KeyboardDoubleArrowDown,
+            contentDescription = if (rate > 1.0) "Sped up" else "Slowed down",
+            tint = Color.White.copy(alpha = 0.75f),
+            modifier = Modifier.size(12.dp),
+        )
+    }
+}
+
+/** A tempo to the hundredth, without the zeros a round one would trail. */
+internal fun exactBpm(bpm: Double): String =
+    "%.2f".format(java.util.Locale.ROOT, bpm).trimEnd('0').trimEnd('.')
 
 /** The key badge of the playlist rows: a Camelot code on a colour that moves round the wheel with it. */
 @Composable

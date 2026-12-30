@@ -340,6 +340,8 @@ internal fun MixedSongMenu(
     onAddToPlaylist: (Song) -> Unit,
     onRemove: (() -> Unit)?,
     onDismiss: () -> Unit,
+    /** Null where the speed cannot be changed: a song not measured yet, or one that is not in the playlist. */
+    onSpeed: (() -> Unit)? = null,
 ) {
     HostedAlert {
         var open by remember { mutableStateOf(true) }
@@ -383,6 +385,9 @@ internal fun MixedSongMenu(
                 }
                 IosMenuRow(label = stringResource(R.string.song_info), icon = SfIcons.Info, onClick = { close { onSongInfo(linked) } })
                 IosMenuRow(label = stringResource(R.string.add_to_playlist), icon = SfIcons.AddToPlaylist, onClick = { close { onAddToPlaylist(linked) } })
+                if (onSpeed != null) {
+                    IosMenuRow(label = "Change song speed", icon = Icons.Rounded.Speed, onClick = { close(onSpeed) })
+                }
                 if (onRemove != null) {
                     IosMenuSeparator()
                     IosMenuRow(label = "Remove from this playlist", icon = SfIcons.Trash, onClick = { close(onRemove) })
@@ -430,8 +435,15 @@ private fun SpeedSheetCard(
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     var bpm by remember { mutableStateOf(baseBpm * initialRate) }
-    val low = baseBpm * SPEED_LOWEST
-    val high = baseBpm * SPEED_HIGHEST
+    // A neighbour's tempo can lie outside the usual range: the ruler then reaches as far as it. The ends only
+    // move when such a tempo is taken, never under the finger, where they would break the drag off.
+    var low by remember { mutableStateOf(minOf(baseBpm * SPEED_LOWEST, bpm)) }
+    var high by remember { mutableStateOf(maxOf(baseBpm * SPEED_HIGHEST, bpm)) }
+    fun take(other: Double) {
+        bpm = other.coerceIn(baseBpm * 0.5, baseBpm * 2.0)
+        low = minOf(low, bpm)
+        high = maxOf(high, bpm)
+    }
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val percent = (bpm / baseBpm - 1.0) * 100.0
 
@@ -471,7 +483,7 @@ private fun SpeedSheetCard(
                 )
             }
             Text(
-                "${speedLabel(bpm)} bpm", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = SPEED_GREEN,
+                "${exactBpm(bpm)} bpm", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = SPEED_GREEN,
                 modifier = Modifier.padding(top = 18.dp),
             )
             Text(
@@ -499,18 +511,15 @@ private fun SpeedSheetCard(
             }
             Column(Modifier.fillMaxWidth().padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 previous?.let { neighbour ->
-                    NeighbourLine("Previous song", neighbour) { neighbour.bpm?.let { bpm = it.coerceIn(low, high) } }
+                    NeighbourLine("Previous song", neighbour) { neighbour.bpm?.let(::take) }
                 }
                 next?.let { neighbour ->
-                    NeighbourLine("Next song", neighbour) { neighbour.bpm?.let { bpm = it.coerceIn(low, high) } }
+                    NeighbourLine("Next song", neighbour) { neighbour.bpm?.let(::take) }
                 }
             }
         }
     }
 }
-
-private fun speedLabel(bpm: Double): String =
-    if (kotlin.math.abs(bpm - bpm.roundToInt()) < 0.05) bpm.roundToInt().toString() else "%.1f".format(Locale.ROOT, bpm)
 
 @Composable
 private fun NeighbourLine(label: String, neighbour: SpeedNeighbour, onTempoClick: () -> Unit) {
@@ -531,7 +540,7 @@ private fun NeighbourLine(label: String, neighbour: SpeedNeighbour, onTempoClick
             Box(
                 Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))
                     .clickable(onClick = onTempoClick).padding(horizontal = 14.dp, vertical = 9.dp),
-            ) { Text("${speedLabel(it)} bpm", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface) }
+            ) { Text("${exactBpm(it)} bpm", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface) }
         }
     }
 }

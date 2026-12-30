@@ -20,8 +20,9 @@ object MixedBuilder {
     /** Null when either song has not been measured yet. */
     suspend fun build(a: Song, b: Song): ManualMix? = withContext(Dispatchers.Default) {
         val engine = MixedAnalysis.engine()
-        val first = MixedAnalysis.analysisOf(a.videoId) ?: return@withContext null
-        val second = MixedAnalysis.analysisOf(b.videoId) ?: return@withContext null
+        // [a] and [b] as they are played: a song with a changed speed names its rendered file.
+        val first = MixedAnalysis.analysisOf(a) ?: return@withContext null
+        val second = MixedAnalysis.analysisOf(b) ?: return@withContext null
         val durationA = first.duration.takeIf { it > 1.0 } ?: MixedAnalysis.durationSeconds(a)
         val durationB = second.duration.takeIf { it > 1.0 } ?: MixedAnalysis.durationSeconds(b)
         if (durationA <= 1.0) return@withContext null

@@ -56,6 +56,8 @@ target_link_options(bitchord_analysis PRIVATE "-Wl,-z,max-page-size=16384")
 add_library(bitchord_loopmix SHARED
     ${BITCHORD_NATIVE_DIR}/loopmix/loop_mix_renderer.cpp
     jni/loopmix_jni.cpp
+    # Mixed playlists' "Change song speed": a song rendered at another tempo, at its own pitch.
+    jni/speed_jni.cpp
 )
 target_include_directories(bitchord_loopmix PRIVATE
     ${BITCHORD_NATIVE_DIR}
