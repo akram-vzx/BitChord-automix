@@ -49,12 +49,14 @@ import com.music.bitchord.ui.player.VibrantChromeInk
 import com.music.bitchord.ui.player.vibrantChrome
 import kotlin.math.ceil
 
-/** Whether the lock screen draws liquid glass: the app's own switch, on a phone that can. */
+/**
+ * Whether the lock screen draws liquid glass: its own switch under Liquid
+ * Glass, apart from the app's, on a phone that can.
+ */
 @Composable
 internal fun rememberLockGlass(): Boolean {
-    val enabled by AppSettings.liquidGlass.collectAsStateWithLifecycle()
-    val reduceBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    return enabled && !reduceBlur && isGlassSupported()
+    val enabled by AppSettings.lockScreenLiquidGlass.collectAsStateWithLifecycle()
+    return enabled && isGlassSupported()
 }
 
 /** The sleeve is recorded over black, so the glass never samples nothing. */
@@ -65,8 +67,15 @@ internal val lockBackdropDraw: ContentDrawScope.() -> Unit = {
 
 private const val GLASS_LIGHT = 0.09f
 
+/** How tightly the top light is held to edges that face straight up or down. */
+private const val HIGHLIGHT_FALLOFF = 3.5f
+private val HIGHLIGHT_WIDTH = 0.8.dp
+
 /** Light from straight above, rather than the library's slanted 45 degrees. */
-private val TopHighlight = Highlight(width = 0.8.dp, style = HighlightStyle.Default(angle = 90f, falloff = 3.5f))
+private val TopHighlight = Highlight(
+    width = HIGHLIGHT_WIDTH,
+    style = HighlightStyle.Default(angle = 90f, falloff = HIGHLIGHT_FALLOFF),
+)
 
 /** A pane of liquid glass over the sleeve: blur, refraction at the rim, top light. */
 internal fun Modifier.lockLiquidGlass(
@@ -89,52 +98,74 @@ internal fun Modifier.lockLiquidGlass(
     onDrawSurface = { drawRect(Color.White.copy(alpha = GLASS_LIGHT), blendMode = BlendMode.Plus) },
 )
 
-/** A line of text as an outline, and the box round it. */
+/** A line of text as an outline, the box round it, and where its baseline lies in the box. */
 internal class LockGlyphs(
     val outline: android.graphics.Path,
     val path: Path,
     val size: IntSize,
+    val baseline: Float,
 )
 
+/** Every outline is taken at this size and scaled, so all sizes of a text are one shape. */
+private const val OUTLINE_SIZE = 320f
+
+/** The furthest a rounded corner reaches along an edge, at full smoothing, in ems. */
+private const val MAX_CORNER_TRIM = 0.06f
+
 /**
- * The outlines of [text] as [style] sets it. [tight] sizes the box to the ink,
- * as the large clock is spaced; otherwise to the font's line, so two runs of
- * one size keep a common baseline.
+ * The outlines of [text] as [style] sets it. [tight] sizes the box to the ink;
+ * otherwise to the font's line. [smoothing], from 0 to 1, rounds the outward
+ * corners.
  */
 @Composable
-internal fun rememberLockGlyphs(text: String, style: TextStyle, tight: Boolean): LockGlyphs {
+internal fun rememberLockGlyphs(text: String, style: TextStyle, tight: Boolean, smoothing: Float = 0f): LockGlyphs {
     val density = LocalDensity.current
     val fonts = LocalFontFamilyResolver.current
     val typeface = remember(style.fontFamily, style.fontWeight, fonts) {
         fonts.resolve(style.fontFamily, style.fontWeight ?: FontWeight.Normal).value as? Typeface
     }
-    return remember(text, style, typeface, density, tight) {
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    return remember(text, style, typeface, density, tight, smoothing) {
+        val paint = android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or
+                android.graphics.Paint.LINEAR_TEXT_FLAG or
+                android.graphics.Paint.SUBPIXEL_TEXT_FLAG,
+        ).apply {
             this.typeface = typeface
-            textSize = with(density) { style.fontSize.toPx() }
+            textSize = OUTLINE_SIZE
             if (style.letterSpacing.isSp) letterSpacing = style.letterSpacing.value / style.fontSize.value
             fontFeatureSettings = style.fontFeatureSettings
         }
-        val outline = android.graphics.Path()
-        paint.getTextPath(text, 0, text.length, 0f, 0f, outline)
+        val raw = android.graphics.Path()
+        paint.getTextPath(text, 0, text.length, 0f, 0f, raw)
+        val outline = if (smoothing > 0f) {
+            roundConvexCorners(raw, smoothing * MAX_CORNER_TRIM * OUTLINE_SIZE)
+        } else {
+            raw
+        }
+        val scale = with(density) { style.fontSize.toPx() } / OUTLINE_SIZE
+        outline.transform(android.graphics.Matrix().apply { setScale(scale, scale) })
         val width: Float
         val height: Float
+        val baseline: Float
         if (tight) {
             val ink = RectF()
             outline.computeBounds(ink, true)
             outline.offset(-ink.left, -ink.top)
             width = ink.width()
             height = ink.height()
+            baseline = -ink.top
         } else {
             val metrics = paint.fontMetrics
-            outline.offset(0f, -metrics.ascent)
-            width = paint.measureText(text)
-            height = metrics.descent - metrics.ascent
+            baseline = -metrics.ascent * scale
+            outline.offset(0f, baseline)
+            width = paint.measureText(text) * scale
+            height = (metrics.descent - metrics.ascent) * scale
         }
         LockGlyphs(
             outline,
             outline.asComposePath(),
             IntSize(ceil(width).toInt().coerceAtLeast(1), ceil(height).toInt().coerceAtLeast(1)),
+            baseline,
         )
     }
 }
@@ -148,13 +179,11 @@ private fun Density.dpSize(size: IntSize) = DpSize(size.width.toDp(), size.heigh
  */
 @Composable
 internal fun BlendedGlassText(
-    text: String,
-    style: TextStyle,
+    glyphs: LockGlyphs,
     backdrop: LayerBackdrop,
     veil: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val glyphs = rememberLockGlyphs(text, style, tight = false)
     val shape = remember(glyphs) { GenericShape { _, _ -> addPath(glyphs.path) } }
     val size = with(LocalDensity.current) { dpSize(glyphs.size) }
     Box(modifier.size(size)) {
@@ -170,6 +199,13 @@ internal fun BlendedGlassText(
     }
 }
 
+/** Glyphs in one flat colour, for when there is no sleeve to blend with. */
+@Composable
+internal fun PlainGlyphs(glyphs: LockGlyphs, color: Color) {
+    val size = with(LocalDensity.current) { dpSize(glyphs.size) }
+    Canvas(Modifier.size(size)) { drawPath(glyphs.path, color) }
+}
+
 /**
  * Refraction for glyphs, which the library's lens (rounded rectangles only)
  * cannot do. The slope of a blurred copy of the glyphs stands for the bevel of
@@ -183,6 +219,8 @@ uniform float refraction;
 uniform float reach;
 uniform float pad;
 uniform float margin;
+uniform float rim;
+uniform float falloff;
 
 float4 main(float2 p) {
     // The blur pads the layer: the glyphs sit [pad] in from its corner, and
@@ -201,10 +239,12 @@ float4 main(float2 p) {
     colour.b = content.eval(p + shift * 0.88).b;
     colour.rgb = mix(colour.rgb, float3(1.0), 0.24);
     float len = length(slope);
-    float2 normal = len > 0.0001 ? slope / len : float2(0.0);
-    // The slope points into the glyph: downwards along a top edge.
-    float light = normal.y > 0.0 ? normal.y : -normal.y * 0.45;
-    colour.rgb += float3(edge * edge * light * light * light * 0.8);
+    // Out of the glyph; the blurred copy grows towards its middle.
+    float2 normal = len > 0.0001 ? -slope / len : float2(0.0);
+    // The same hairline of light as the card's: a thin band inside the edge,
+    // lit by how squarely the edge faces up or down.
+    float band = 1.0 - 0.5 * (sharp.eval(m + normal * rim).a + sharp.eval(m + normal * rim * 0.5).a);
+    colour.rgb += float3(0.5 * band * pow(abs(normal.y), falloff));
     colour.rgb = min(colour.rgb, float3(1.0));
     return colour * mask;
 }
@@ -252,6 +292,8 @@ internal fun LiquidGlyphPane(glyphs: LockGlyphs, backdrop: LayerBackdrop, modifi
                     setFloatUniform("reach", 2.dp.toPx())
                     setFloatUniform("pad", pad)
                     setFloatUniform("margin", margin.toFloat())
+                    setFloatUniform("rim", ceil(HIGHLIGHT_WIDTH.toPx()))
+                    setFloatUniform("falloff", HIGHLIGHT_FALLOFF)
                 }
             },
         ),

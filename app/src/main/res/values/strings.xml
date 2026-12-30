@@ -433,6 +433,10 @@
     <string name="lock_screen_tall_artwork_subtitle">Crops still covers to a tall 3:4 frame instead of a square</string>
     <string name="lock_screen_quick_actions">Flashlight and BitChord buttons</string>
     <string name="lock_screen_quick_actions_subtitle">The two round buttons under the player: the flashlight, and one that unlocks into the app</string>
+    <string name="lock_screen_liquid_glass">Liquid Glass on lock screen</string>
+    <string name="lock_screen_liquid_glass_subtitle">Changes the lock screen only</string>
+    <string name="lock_screen_clock_smoothing">Clock corner smoothing</string>
+    <string name="lock_screen_clock_smoothing_subtitle">Outward corners of the large glass clock</string>
     <string name="lock_screen_volume_bar">Volume bar</string>
     <string name="lock_screen_volume_bar_subtitle">Adds a volume slider under the player controls</string>
     <string name="lock_screen_double_tap">Double-tap to lock</string>
