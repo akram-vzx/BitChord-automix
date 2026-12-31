@@ -86,7 +86,6 @@ import com.music.bitchord.ui.theme.stableStatusBarInsets
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -202,7 +201,6 @@ private val UNLOCK_DISTANCE = 110.dp
 /** A flick upward this fast unlocks however short it was, in dp per second. */
 private const val UNLOCK_FLING_DP_S = 900f
 
-private val CardShape = RoundedCornerShape(30.dp)
 
 /**
  * The lock screen player: a clock over the full-bleed sleeve, the media card
@@ -1240,9 +1238,9 @@ private fun MediaCard(
                     )
                 } else {
                     Modifier
-                        .clip(CardShape)
+                        .clip(CardSquircle)
                         .lockGlass(haze, cardGlassStyle)
-                        .border(0.8.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.12f))), CardShape)
+                        .border(0.8.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.12f))), CardSquircle)
                 },
             )
             .padding(top = 15.dp, bottom = 9.dp),
