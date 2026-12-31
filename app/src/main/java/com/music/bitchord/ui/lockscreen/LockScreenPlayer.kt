@@ -843,6 +843,9 @@ private val ClockEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 private const val CLOCK_SWITCH_MS = 650
 
+/** How far the glass clock's outward corners are rounded, 0 to 1. */
+private const val CLOCK_SMOOTHING = 0.55f
+
 private val CLOCK_BLUR_PEAK = 4.dp
 
 /** Room round each piece of the clock for the motion blur to spill into. */
@@ -921,8 +924,7 @@ private fun LockScreenClock(
     )
     // Corners are rounded on the glass clock only, both sizes alike.
     val glass = rememberLockGlass()
-    val smoothingSetting by AppSettings.lockScreenClockSmoothing.collectAsStateWithLifecycle()
-    val smoothing = if (glass) smoothingSetting else 0f
+    val smoothing = if (glass) CLOCK_SMOOTHING else 0f
     val smallTimeGlyphs = rememberLockGlyphs(time, smallTimeStyle, tight = true, smoothing = smoothing)
     val smallDateGlyphs = rememberLockGlyphs(date, smallDateStyle, tight = false)
     val largeTimeGlyphs = rememberLockGlyphs(time, largeTimeStyle, tight = true, smoothing = smoothing)
@@ -1249,7 +1251,8 @@ private fun MediaCard(
 
 private val QUICK_ACTION_SIZE = 57.dp
 
-private val CardSquircle = AppleSquircleShape(34.dp)
+// Fitted to the corner of Apple's card.
+private val CardSquircle = AppleSquircleShape(22.dp)
 
 /** A round glass button in the bottom corners — the flashlight and the camera. */
 @Composable

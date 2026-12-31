@@ -566,10 +566,7 @@ object AppSettings {
     val lockScreenKeepAwake = MutableStateFlow(false)
 
     /** Liquid glass on the lock screen, apart from the app's [liquidGlass]. */
-    val lockScreenLiquidGlass = MutableStateFlow(false)
-
-    /** How far the glass clock's outward corners are rounded, 0 to 1. */
-    val lockScreenClockSmoothing = MutableStateFlow(0.5f)
+    val lockScreenLiquidGlass = MutableStateFlow(true)
 
     /** A volume slider in the lock screen's player card. */
     val lockScreenVolumeBar = MutableStateFlow(false)
@@ -1340,10 +1337,8 @@ object AppSettings {
         lockScreenKeepAwake.value = prefs.getBoolean(KEY_LOCK_SCREEN_KEEP_AWAKE, false)
         lockScreenVolumeBar.value = prefs.getBoolean(KEY_LOCK_SCREEN_VOLUME_BAR, false)
         lockScreenDoubleTapLock.value = prefs.getBoolean(KEY_LOCK_SCREEN_DOUBLE_TAP, false)
-        // Until set on its own, it starts as the app's glass was.
-        lockScreenLiquidGlass.value =
-            prefs.getBoolean(KEY_LOCK_SCREEN_GLASS, prefs.getBoolean(KEY_LIQUID_GLASS, false))
-        lockScreenClockSmoothing.value = prefs.getFloat(KEY_LOCK_SCREEN_SMOOTHING, 0.5f)
+        // On until turned off, so the lock screen is glass the first time it is enabled.
+        lockScreenLiquidGlass.value = prefs.getBoolean(KEY_LOCK_SCREEN_GLASS, true)
         reduceAnimation.value = prefs.getBoolean(KEY_REDUCE_ANIMATION, false)
         onboardingComplete.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false)
         highPerformanceMode.value = prefs.getBoolean(KEY_HIGH_PERFORMANCE_MODE, false)
@@ -1879,11 +1874,6 @@ object AppSettings {
     fun setLockScreenLiquidGlass(value: Boolean) {
         lockScreenLiquidGlass.value = value
         prefs.edit().putBoolean(KEY_LOCK_SCREEN_GLASS, value).apply()
-    }
-
-    fun setLockScreenClockSmoothing(value: Float) {
-        lockScreenClockSmoothing.value = value
-        prefs.edit().putFloat(KEY_LOCK_SCREEN_SMOOTHING, value).apply()
     }
 
     fun setLockScreenVolumeBar(value: Boolean) {
@@ -2935,7 +2925,6 @@ object AppSettings {
     private const val KEY_LOCK_SCREEN_KEEP_AWAKE = "lock_screen_keep_awake"
     private const val KEY_LOCK_SCREEN_VOLUME_BAR = "lock_screen_volume_bar"
     private const val KEY_LOCK_SCREEN_GLASS = "lock_screen_liquid_glass"
-    private const val KEY_LOCK_SCREEN_SMOOTHING = "lock_screen_clock_smoothing"
     private const val KEY_LOCK_SCREEN_DOUBLE_TAP = "lock_screen_double_tap"
     private const val KEY_CACHE_LIMIT = "audio_cache_limit_bytes"
     private const val KEY_REDUCE_ANIMATION = "reduce_animation"

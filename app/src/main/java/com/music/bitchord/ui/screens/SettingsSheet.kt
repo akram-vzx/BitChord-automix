@@ -1385,24 +1385,6 @@ fun SettingsScreen(
                     onClick = { AppSettings.setLiquidGlass(!liquidGlass) },
                 )
             }
-            val lockGlassTitle = stringResource(R.string.lock_screen_liquid_glass)
-            row(lockGlassTitle, "glass", "lock screen") {
-                val lockGlass by AppSettings.lockScreenLiquidGlass.collectAsStateWithLifecycle()
-                SettingsRow(
-                    icon = SfIcons.Lock,
-                    title = lockGlassTitle,
-                    subtitle = stringResource(R.string.lock_screen_liquid_glass_subtitle),
-                    enabled = liquidGlassSupported,
-                    trailing = {
-                        IosSwitch(
-                            checked = lockGlass,
-                            onCheckedChange = AppSettings::setLockScreenLiquidGlass,
-                            enabled = liquidGlassSupported,
-                        )
-                    },
-                    onClick = { AppSettings.setLockScreenLiquidGlass(!lockGlass) },
-                )
-            }
             // One line each, like Direct Source Stream under Sources, and only
             // while Liquid Glass is on: they qualify the glass rather than standing
             // on their own. Progressive Blur has its own switch because it costs
@@ -1847,19 +1829,23 @@ fun SettingsScreen(
                     onClick = { if (lockScreenPlayer) AppSettings.setLockScreenQuickActions(!lockScreenQuickActions) },
                 )
             }
-            // A tuning control: to go once a value is settled on.
-            val smoothingTitle = stringResource(R.string.lock_screen_clock_smoothing)
-            row(smoothingTitle, "corner", "clock", "lock screen") {
-                val smoothing by AppSettings.lockScreenClockSmoothing.collectAsStateWithLifecycle()
-                SliderRow(
+            val lockGlassTitle = stringResource(R.string.lock_screen_liquid_glass)
+            row(lockGlassTitle, "liquid glass", "lock screen") {
+                val lockGlass by AppSettings.lockScreenLiquidGlass.collectAsStateWithLifecycle()
+                val usable = lockScreenPlayer && com.music.bitchord.ui.components.isGlassSupported()
+                SettingsRow(
                     icon = SfIcons.Lock,
-                    title = smoothingTitle,
-                    subtitle = stringResource(R.string.lock_screen_clock_smoothing_subtitle),
-                    value = "${(smoothing * 100).roundToInt()}%",
-                    sliderValue = smoothing,
-                    onSliderValue = AppSettings::setLockScreenClockSmoothing,
-                    valueRange = 0f..1f,
-                    steps = 19,
+                    title = lockGlassTitle,
+                    subtitle = stringResource(R.string.lock_screen_liquid_glass_subtitle),
+                    enabled = usable,
+                    trailing = {
+                        IosSwitch(
+                            checked = lockGlass,
+                            onCheckedChange = AppSettings::setLockScreenLiquidGlass,
+                            enabled = usable,
+                        )
+                    },
+                    onClick = { if (usable) AppSettings.setLockScreenLiquidGlass(!lockGlass) },
                 )
             }
             val volumeBarTitle = stringResource(R.string.lock_screen_volume_bar)

@@ -88,8 +88,10 @@ internal fun Modifier.lockLiquidGlass(
     backdrop = backdrop,
     shape = { shape },
     effects = {
-        colorControls(saturation = 1.5f)
+        // No saturation boost: the colours behind come through as they are.
         blur(blurRadius.toPx())
+        // Sample past the edges, so the blur does not smear them.
+        padding = blurRadius.toPx()
         lens(lensHeight.toPx(), lensAmount.toPx(), depthEffect = true)
     },
     highlight = { TopHighlight },
