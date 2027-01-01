@@ -151,6 +151,21 @@ object AutomixModels {
         throw FileNotFoundException("${model.fileName} has not been downloaded yet")
     }
 
+    /**
+     * The beat model alone, fetched now where it is not on disk yet: what mixed playlists measure with, without
+     * Automix being on. True once it is there.
+     */
+    suspend fun ensureBeat(): Boolean {
+        // A fetch already running may be for something else; wait it out, then ask.
+        repeat(2) {
+            if (isPresent(BEAT)) return true
+            synchronized(lock) { job }?.join()
+            request(listOf(BEAT), force = true)
+            synchronized(lock) { job }?.join()
+        }
+        return isPresent(BEAT)
+    }
+
     /** Settings' Download / Retry: fetch whatever is missing now, whether or not Automix is on. */
     fun download() = request(wanted(), force = true)
 

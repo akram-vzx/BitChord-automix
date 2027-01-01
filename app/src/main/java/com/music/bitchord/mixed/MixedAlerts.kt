@@ -11,6 +11,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Job
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberUpdatedState
@@ -401,7 +413,6 @@ internal fun MixedSongMenu(
 
 internal data class SpeedNeighbour(val song: Song, val bpm: Double?)
 
-private val SPEED_GREEN = Color(0xFF1ED760)
 private const val SPEED_LOWEST = 0.7
 private const val SPEED_HIGHEST = 1.3
 
@@ -413,13 +424,15 @@ private const val SPEED_HIGHEST = 1.3
 internal fun MixedSpeedSheet(
     hazeState: HazeState,
     baseBpm: Double,
-    initialRate: Double,
+    song: Song,
+    initial: SongSound,
     previous: SpeedNeighbour?,
     next: SpeedNeighbour?,
-    onSave: (Double) -> Unit,
+    onPreview: () -> Unit,
+    onSave: (SongSound) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    HostedAlert { SpeedSheetCard(hazeState, baseBpm, initialRate, previous, next, onSave, onDismiss) }
+    HostedAlert { SpeedSheetCard(hazeState, baseBpm, song, initial, previous, next, onPreview, onSave, onDismiss) }
 }
 
 @OptIn(ExperimentalHazeMaterialsApi::class)
@@ -427,14 +440,32 @@ internal fun MixedSpeedSheet(
 private fun SpeedSheetCard(
     hazeState: HazeState,
     baseBpm: Double,
-    initialRate: Double,
+    song: Song,
+    initial: SongSound,
     previous: SpeedNeighbour?,
     next: SpeedNeighbour?,
-    onSave: (Double) -> Unit,
+    onPreview: () -> Unit,
+    onSave: (SongSound) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    var bpm by remember { mutableStateOf(baseBpm * initialRate) }
+    var bpm by remember { mutableStateOf(baseBpm * initial.rate) }
+    var pitchLock by remember { mutableStateOf(initial.pitchLock) }
+    var reverb by remember { mutableStateOf(initial.reverb) }
+    val sound = SongSound(MixedRenders.normalise(bpm / baseBpm), pitchLock, reverb)
+    // Slides up as it opens and back down before it is let go.
+    val rise = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { rise.animateTo(1f, tween(280)) }
+    fun close(then: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            rise.animateTo(0f, tween(220))
+            then()
+        }
+    }
     // A neighbour's tempo can lie outside the usual range: the ruler then reaches as far as it. The ends only
     // move when such a tempo is taken, never under the finger, where they would break the drag off.
     var low by remember { mutableStateOf(minOf(baseBpm * SPEED_LOWEST, bpm)) }
@@ -448,16 +479,17 @@ private fun SpeedSheetCard(
     val percent = (bpm / baseBpm - 1.0) * 100.0
 
     Box(
-        Modifier.fillMaxSize().background(SCRIM_COLOR).clickable(
+        Modifier.fillMaxSize().background(SCRIM_COLOR.copy(alpha = SCRIM_COLOR.alpha * rise.value)).clickable(
             indication = null,
             interactionSource = remember { MutableInteractionSource() },
-            onClick = onDismiss,
+            onClick = { close(onDismiss) },
         ),
     ) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .graphicsLayer { translationY = (1f - rise.value) * size.height }
                 .clip(shape)
                 .then(
                     if (reduceDynamicBlur) Modifier.background(MaterialTheme.colorScheme.surface)
@@ -471,19 +503,19 @@ private fun SpeedSheetCard(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Cancel", fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.clickable(onClick = onDismiss).padding(vertical = 8.dp, horizontal = 4.dp),
+                    modifier = Modifier.clickable { close(onDismiss) }.padding(vertical = 8.dp, horizontal = 4.dp),
                 )
                 Text(
                     "Song speed", fontSize = 19.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "Save", fontSize = 17.sp, color = SPEED_GREEN, fontWeight = FontWeight.W600,
-                    modifier = Modifier.clickable { onSave(bpm / baseBpm) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                    "Save", fontSize = 17.sp, color = MIXED_ACCENT, fontWeight = FontWeight.W600,
+                    modifier = Modifier.clickable { close { onSave(sound) } }.padding(vertical = 8.dp, horizontal = 4.dp),
                 )
             }
             Text(
-                "${exactBpm(bpm)} bpm", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = SPEED_GREEN,
+                "${exactBpm(bpm)} bpm", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = MIXED_ACCENT,
                 modifier = Modifier.padding(top = 18.dp),
             )
             Text(
@@ -509,6 +541,14 @@ private fun SpeedSheetCard(
                     }
                 }
             }
+            SoundRow(
+                song = song,
+                sound = sound,
+                onReverb = { reverb = !reverb },
+                onPitchLock = { pitchLock = !pitchLock },
+                onPreview = onPreview,
+                closing = closing,
+            )
             Column(Modifier.fillMaxWidth().padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 previous?.let { neighbour ->
                     NeighbourLine("Previous song", neighbour) { neighbour.bpm?.let(::take) }
@@ -518,6 +558,132 @@ private fun SpeedSheetCard(
                 }
             }
         }
+    }
+}
+
+private enum class PreviewState { IDLE, LOADING, PLAYING, PAUSED }
+
+/**
+ * Reverb and pitch lock, and between them the button that plays half a minute of the song as it would be saved.
+ * Changing anything drops what was made: the next press makes it again.
+ */
+@Composable
+private fun SoundRow(
+    song: Song,
+    sound: SongSound,
+    onReverb: () -> Unit,
+    onPitchLock: () -> Unit,
+    onPreview: () -> Unit,
+    closing: Boolean,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf(PreviewState.IDLE) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    // A player of its own, so the app's queue is left exactly as it was.
+    val player = remember {
+        ExoPlayer.Builder(context).build().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
+                true,
+            )
+        }
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    player.pause()
+                    player.seekTo(0L)
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (state == PreviewState.PLAYING || state == PreviewState.PAUSED) {
+                    state = if (playWhenReady) PreviewState.PLAYING else PreviewState.PAUSED
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            job?.cancel()
+            player.removeListener(listener)
+            player.release()
+            MixedRenders.clearPreviews()
+        }
+    }
+    fun stop() {
+        job?.cancel()
+        job = null
+        state = PreviewState.IDLE
+        player.stop()
+        player.clearMediaItems()
+    }
+    LaunchedEffect(sound, closing) { stop() }
+
+    fun press() {
+        when (state) {
+            PreviewState.IDLE -> {
+                state = PreviewState.LOADING
+                onPreview()
+                job = scope.launch {
+                    val uri = MixedRenders.preview(song, sound)
+                    if (uri == null) {
+                        state = PreviewState.IDLE
+                        MixedBuilds.report("Couldn't make a preview of \u201c${song.title}\u201d.")
+                    } else {
+                        player.setMediaItem(MediaItem.fromUri(uri))
+                        player.prepare()
+                        state = PreviewState.PLAYING
+                        player.play()
+                    }
+                }
+            }
+            PreviewState.LOADING -> stop()
+            PreviewState.PLAYING -> player.pause()
+            PreviewState.PAUSED -> {
+                onPreview()
+                player.play()
+            }
+        }
+    }
+
+    Row(
+        Modifier.fillMaxWidth().padding(top = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SoundToggle("Reverb", sound.reverb, onReverb, Modifier.weight(1f))
+        Box(
+            Modifier.size(52.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)).clickable { press() },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state == PreviewState.LOADING) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = MIXED_ACCENT)
+            } else {
+                Icon(
+                    if (state == PreviewState.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (state == PreviewState.PLAYING) "Pause preview" else "Play preview",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        SoundToggle("Pitch lock", sound.pitchLock, onPitchLock, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SoundToggle(label: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (on) MIXED_ACCENT else Color.White.copy(alpha = 0.10f))
+            .toggleable(value = on, role = Role.Switch, onValueChange = { onClick() })
+            .padding(vertical = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 14.sp, maxLines = 1, color = if (on) Color.White else MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -545,7 +711,7 @@ private fun NeighbourLine(label: String, neighbour: SpeedNeighbour, onTempoClick
     }
 }
 
-/** A ruler that slides under a fixed green marker as the finger drags it. */
+/** A ruler that slides under a fixed blue marker as the finger drags it. */
 @Composable
 private fun SpeedRuler(bpm: Double, low: Double, high: Double, onChange: (Double) -> Unit) {
     val measurer = rememberTextMeasurer()
@@ -589,8 +755,18 @@ private fun SpeedRuler(bpm: Double, low: Double, high: Double, onChange: (Double
             lineTo(centre, 17.dp.toPx())
             close()
         }
-        drawPath(marker, SPEED_GREEN)
-        drawLine(SPEED_GREEN, Offset(centre, top), Offset(centre, top + 26.dp.toPx()), strokeWidth = 2.dp.toPx())
+        drawPath(marker, MIXED_ACCENT)
+        drawLine(MIXED_ACCENT, Offset(centre, top), Offset(centre, top + 26.dp.toPx()), strokeWidth = 2.dp.toPx())
+    }
+}
+
+/** Lets whoever shows a [MixedSheet] send it back down before letting it go. */
+internal class MixedSheetControl {
+    var then by mutableStateOf<(() -> Unit)?>(null)
+        private set
+
+    fun close(then: () -> Unit) {
+        if (this.then == null) this.then = then
     }
 }
 
@@ -604,9 +780,10 @@ internal fun MixedSheet(
     hazeState: HazeState,
     maxFraction: Float,
     onDismiss: () -> Unit,
+    control: MixedSheetControl = remember { MixedSheetControl() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    HostedAlert { SheetShell(hazeState, maxFraction, onDismiss, content) }
+    HostedAlert { SheetShell(hazeState, maxFraction, onDismiss, control, content) }
 }
 
 @OptIn(ExperimentalHazeMaterialsApi::class)
@@ -615,18 +792,23 @@ private fun SheetShell(
     hazeState: HazeState,
     maxFraction: Float,
     onDismiss: () -> Unit,
+    control: MixedSheetControl,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val screenHeight = LocalConfiguration.current.screenHeightDp
     val rise = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { rise.animateTo(1f, tween(260)) }
+    LaunchedEffect(control.then) {
+        val then: (() -> Unit)? = control.then
+        rise.animateTo(if (then == null) 1f else 0f, tween(if (then == null) 260 else 220))
+        then?.invoke()
+    }
     Box(
         Modifier.fillMaxSize().background(SCRIM_COLOR.copy(alpha = SCRIM_COLOR.alpha * rise.value)).clickable(
             indication = null,
             interactionSource = remember { MutableInteractionSource() },
-            onClick = onDismiss,
+            onClick = { control.close(onDismiss) },
         ),
     ) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {

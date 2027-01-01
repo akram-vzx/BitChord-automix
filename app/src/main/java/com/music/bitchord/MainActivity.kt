@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.mixed.atRate
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -1019,7 +1020,7 @@ private fun BitChordApp(
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
     val historyState by viewModel.history.collectAsStateWithLifecycle()
-    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val recordedLyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val lyricsSource by viewModel.lyricsSource.collectAsStateWithLifecycle()
     val lyricsChecked by viewModel.lyricsChecked.collectAsStateWithLifecycle()
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsStateWithLifecycle()
@@ -1190,6 +1191,9 @@ private fun BitChordApp(
     }
     val controller = rememberMediaController()
     val player = rememberPlayerState(controller)
+    // A mixed playlist's song can be playing sped up or slowed: its lyrics are read at that speed.
+    val lyricsRate = com.music.bitchord.mixed.MixedRenders.rateOf(player.song?.localUri)
+    val lyrics = remember(recordedLyrics, lyricsRate) { recordedLyrics?.atRate(lyricsRate) }
     val queueUndo by QueueScreenUndo.notice.collectAsStateWithLifecycle()
     // A music video's picture follows this controller's clock — see [MusicVideoEngine].
     DisposableEffect(controller) {
@@ -1313,9 +1317,12 @@ private fun BitChordApp(
                 // track it was skipped to, so it reports no duration at all —
                 // and a lookup that waits for one waits for ever, which left
                 // the lyrics of a paused track loading until it was played.
-                player.durationMs.takeIf { ms -> ms > 0L } ?: it.durationMillis(),
+                com.music.bitchord.mixed.recordedDurationMs(
+                    it,
+                    player.durationMs.takeIf { ms -> ms > 0L } ?: it.durationMillis(),
+                ),
                 it.albumName,
-                it.localUri,
+                com.music.bitchord.mixed.lyricsUri(it),
             )
         }
     }

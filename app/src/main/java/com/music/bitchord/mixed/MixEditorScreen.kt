@@ -123,7 +123,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val GREEN = Color(0xFF1ED760)
 private val WINDOW = Color(0xFF26262B)
 private val GRAPH_HEIGHT = 318.dp
 private val BAR_OPTIONS = listOf(1, 2, 4, 8, 16, 32)
@@ -190,6 +189,8 @@ fun MixEditorScreen(
     var moreMenu by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var sheetTool by remember { mutableStateOf<MixTool?>(null) }
+    // A new one for each tool opened: the sheet goes down before it is let go.
+    val sheetControl = remember(sheetTool) { MixedSheetControl() }
     var customTool by remember { mutableStateOf<MixTool?>(null) }
     var editingLane by remember { mutableStateOf<Lane?>(null) }
     // The nudge buttons move the second song by a beat, or — turned on from the menu, and red — by 20 ms.
@@ -428,7 +429,7 @@ fun MixEditorScreen(
 
     BackHandler {
         when {
-            sheetTool != null -> sheetTool = null
+            sheetTool != null -> sheetControl.close { sheetTool = null }
             editingLane != null -> { editingLane = null; customTool = null }
             dirty -> discard = true
             else -> onClose()
@@ -535,7 +536,7 @@ fun MixEditorScreen(
                 Icon(
                     Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (nudgeIncoming) "Moving the song below" else "Moving the song above",
-                    tint = if (nudgeIncoming) GREEN else UP_BLUE,
+                    tint = if (nudgeIncoming) MIXED_ACCENT else OUT_ORANGE,
                     modifier = Modifier.size(28.dp).rotate(if (nudgeIncoming) 0f else 180f),
                 )
             }
@@ -761,7 +762,7 @@ fun MixEditorScreen(
     sheetTool?.let { tool ->
         val current = mix
         if (current != null) {
-            MixedSheet(hazeState = hazeState, maxFraction = 0.66f, onDismiss = { sheetTool = null }) {
+            MixedSheet(hazeState = hazeState, maxFraction = 0.66f, onDismiss = { sheetTool = null }, control = sheetControl) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(4.dp).height(26.dp).background(Color(tool.argb), RoundedCornerShape(2.dp)))
                     Spacer(Modifier.width(12.dp))
@@ -769,10 +770,12 @@ fun MixEditorScreen(
                     Spacer(Modifier.weight(1f))
                     if (tool != MixTool.LOOPING) {
                         TextButton(onClick = {
-                            sheetTool = null
-                            customTool = tool
-                            editingLane = lanesOf(tool).first()
-                        }) { Text("Customize", color = GREEN, fontWeight = FontWeight.SemiBold) }
+                            sheetControl.close {
+                                sheetTool = null
+                                customTool = tool
+                                editingLane = lanesOf(tool).first()
+                            }
+                        }) { Text("Customize", color = MIXED_ACCENT, fontWeight = FontWeight.SemiBold) }
                     }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp))
@@ -782,12 +785,12 @@ fun MixEditorScreen(
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 change(PresetCatalog.applyTool(tool, preset.id, current))
-                                sheetTool = null
+                                sheetControl.close { sheetTool = null }
                             }.padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(preset.label, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                            if (preset.id == selectedId) Icon(Icons.Rounded.Check, contentDescription = null, tint = GREEN)
+                            if (preset.id == selectedId) Icon(Icons.Rounded.Check, contentDescription = null, tint = MIXED_ACCENT)
                         }
                     }
                     if (tool == MixTool.LOOPING) {
@@ -985,6 +988,10 @@ private fun MixGraph(
             // on the volume line while working on the EQ does not open it.
             Modifier.pointerInput(durationA, durationB) {
                 var deck = -1
+                // How far off its line each song already stood when the drag took hold: what was set by
+                // the nudge buttons. The magnet moves in whole beats from there and never takes it back.
+                var offA = 0.0
+                var offB = 0.0
                 detectDragGestures(
                     onDragStart = { pos ->
                         val g = GraphGeometry(size.width.toFloat(), size.height.toFloat(), currentMix)
@@ -995,6 +1002,8 @@ private fun MixGraph(
                         }
                         rawOut = currentMix.outStartSec
                         rawIn = currentMix.inCueSec
+                        offA = gridA?.let { rawOut - snapTime(it, rawOut, currentMix.beatMagnet, currentMix.barMagnet) } ?: 0.0
+                        offB = gridB?.let { rawIn - snapTime(it, rawIn, currentMix.beatMagnet, currentMix.barMagnet) } ?: 0.0
                         lastSnapped = Double.NaN
                         if (deck >= 0) onDraggingNow(true)
                     },
@@ -1015,10 +1024,10 @@ private fun MixGraph(
                         if (deck == 0) {
                             rawOut -= amount.x / g.pxPerSec
                             val most = max(0.0, durationA - 1.0)
-                            val snapped = gridA?.let { snapTime(it, rawOut, m.beatMagnet, m.barMagnet) } ?: rawOut
-                            val clamped = gridA?.let { snapWithin(it, rawOut, 0.0, most, m.beatMagnet, m.barMagnet) }
+                            val snapped = gridA?.let { snapTime(it, rawOut - offA, m.beatMagnet, m.barMagnet) + offA } ?: rawOut
+                            val clamped = gridA?.let { snapWithin(it, rawOut - offA, -offA, most - offA, m.beatMagnet, m.barMagnet) + offA }
                                 ?: rawOut.coerceIn(0.0, most)
-                            if (clamped != m.outStartSec) {
+                            if (abs(clamped - m.outStartSec) > 1e-6) {
                                 if (clamped != lastSnapped && snapped != rawOut) onSnapNow()
                                 lastSnapped = clamped
                                 onChangeNow(m.copy(outStartSec = clamped))
@@ -1027,10 +1036,10 @@ private fun MixGraph(
                             rawIn -= amount.x / g.pxPerSec * m.incomingRate
                             val least = 1.0 - m.lengthSec * m.incomingRate
                             val most = max(0.0, durationB - m.lengthSec * m.incomingRate - 1.0)
-                            val snapped = gridB?.let { snapTime(it, rawIn, m.beatMagnet, m.barMagnet) } ?: rawIn
-                            val clamped = gridB?.let { snapWithin(it, rawIn, least, most, m.beatMagnet, m.barMagnet) }
+                            val snapped = gridB?.let { snapTime(it, rawIn - offB, m.beatMagnet, m.barMagnet) + offB } ?: rawIn
+                            val clamped = gridB?.let { snapWithin(it, rawIn - offB, least - offB, most - offB, m.beatMagnet, m.barMagnet) + offB }
                                 ?: rawIn.coerceIn(least, most)
-                            if (clamped != m.inCueSec) {
+                            if (abs(clamped - m.inCueSec) > 1e-6) {
                                 if (clamped != lastSnapped && snapped != rawIn) onSnapNow()
                                 lastSnapped = clamped
                                 onChangeNow(m.copy(inCueSec = clamped))
@@ -1055,7 +1064,7 @@ private fun MixGraph(
                     bottomLeftCornerRadius = if (nudgeIncoming) corner else CornerRadius.Zero,
                     bottomRightCornerRadius = if (nudgeIncoming) corner else CornerRadius.Zero,
                 )
-                drawPath(Path().apply { addRoundRect(flash) }, (if (nudgeIncoming) GREEN else UP_BLUE).copy(alpha = 0.30f * blinking))
+                drawPath(Path().apply { addRoundRect(flash) }, (if (nudgeIncoming) MIXED_ACCENT else OUT_ORANGE).copy(alpha = 0.30f * blinking))
             }
             if (loading) drawRect(Color.Black.copy(alpha = 0.55f))
         }
@@ -1067,7 +1076,7 @@ private fun MixGraph(
         val nudge: @Composable (String, Int) -> Unit = { _, direction ->
             GlassCircle(
                 size = CONTROL_HEIGHT,
-                strokeColor = { lerp(STROKE, if (nudgeIncoming) GREEN else UP_BLUE, blink().coerceIn(0f, 1f)) },
+                strokeColor = { lerp(STROKE, if (nudgeIncoming) MIXED_ACCENT else OUT_ORANGE, blink().coerceIn(0f, 1f)) },
                 onClick = if (loading) null else ({ onNudge(direction) }),
             ) {
                 // The same chevron the tools list ends its rows with, turned to point either way.
@@ -1479,7 +1488,7 @@ private fun BeatmatchRow(
     onBarMagnet: (Boolean) -> Unit,
 ) {
     val rate = mix.incomingRate
-    val switchColors = SwitchDefaults.colors(checkedTrackColor = GREEN, checkedThumbColor = Color.White)
+    val switchColors = SwitchDefaults.colors(checkedTrackColor = MIXED_ACCENT, checkedThumbColor = Color.White)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
         val note = when {
             abs(outBpm - inBpm) < 0.01 -> "Already matched: both songs are at ${exactBpm(outBpm)} BPM."
@@ -1532,7 +1541,7 @@ private enum class NudgeStep(val label: String, val color: Color) {
     MS1("1 ms", Color(0xFFE070F0)),
 }
 
-private val UP_BLUE = Color(0xFF3DA5F4)
+private val OUT_ORANGE = Color(0xFFFF9F0A)
 private val STROKE = Color.White.copy(alpha = 0.10f)
 
 private const val EASTER_EGG_FIRST_NAME = "Akram"
@@ -1581,7 +1590,7 @@ private fun LaneEditorBar(
             Box(Modifier.width(4.dp).height(24.dp).background(Color(tool.argb), RoundedCornerShape(2.dp)))
             Spacer(Modifier.width(12.dp))
             Text("Customize ${tool.label}", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDone) { Text("Done", color = GREEN, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = onDone) { Text("Done", color = MIXED_ACCENT, fontWeight = FontWeight.Bold) }
         }
         val lanes = lanesOf(tool)
         if (lanes.size > 1) {

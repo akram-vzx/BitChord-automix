@@ -1,5 +1,6 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.mixed.atRate
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -9873,7 +9874,7 @@ class PlaybackService : MediaLibraryService() {
 
         serviceLyricsJob?.cancel()
         serviceLyricsJob = scope.launch(Dispatchers.IO) {
-            val localUri = currentSong.localUri
+            val localUri = com.music.bitchord.mixed.lyricsUri(currentSong)
             val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
             // The file's plain words don't end the lookup: a source may have
             // them synced, which is all a lock-screen line can follow.
@@ -9883,7 +9884,7 @@ class PlaybackService : MediaLibraryService() {
                     videoId = currentSong.videoId,
                     title = currentSong.title,
                     artist = currentSong.artist,
-                    durationMs = trackDurationMs,
+                    durationMs = com.music.bitchord.mixed.recordedDurationMs(currentSong, trackDurationMs),
                     album = currentSong.albumName,
                     sources = AppSettings.lyricsSources.value,
                     order = AppSettings.lyricsSourceOrder.value,
@@ -9891,8 +9892,9 @@ class PlaybackService : MediaLibraryService() {
                 )
                 lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
             }
+            val rate = com.music.bitchord.mixed.MixedRenders.rateOf(currentSong.localUri)
             withContext(Dispatchers.Main) {
-                serviceLyrics = lines
+                serviceLyrics = lines?.atRate(rate)
                 serviceLyricsFor = currentSong.videoId
                 // Paused too: a track chosen while paused shows its own first line now, not on Play.
                 updateLyricSubtitle()

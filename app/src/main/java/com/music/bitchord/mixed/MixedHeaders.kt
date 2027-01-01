@@ -38,7 +38,7 @@ internal val HEADER_HEIGHT = 68.dp
 /** A song of the blend: its cover, its name, and its tempo, key and length. */
 @Composable
 internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Double, modifier: Modifier = Modifier) {
-    val key = Camelot.parse(analysis?.key)
+    val key = Camelot.parse(analysis?.key)?.transposed(MixedRenders.soundOf(song.localUri).semitones)
     Row(
         modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -56,12 +56,12 @@ internal fun MixSongHeader(song: Song, analysis: TrackAnalysis?, durationSec: Do
         }
         Column(horizontalAlignment = Alignment.End) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                SpeedBadge(MixedRenders.rateOf(song.localUri))
                 Text(
                     if (analysis != null) "${analysis.bpm.roundToInt()} bpm" else "\u2026",
                     fontSize = 15.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                SpeedBadge(MixedRenders.rateOf(song.localUri))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (key != null) {

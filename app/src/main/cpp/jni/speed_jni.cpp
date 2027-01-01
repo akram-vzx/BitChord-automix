@@ -1,4 +1,4 @@
-// JNI bridge for the song speed renderer (native/loopmix/speed_stretch.h). Every call is made
+// JNI bridge for the song speed renderer (native/loopmix/speed_fx.h). Every call is made
 // from a background thread, one song at a time.
 //
 // GPL-3.0-or-later, with the rest of BitChord.
@@ -7,13 +7,13 @@
 #include <new>
 #include <vector>
 
-#include "loopmix/speed_stretch.h"
+#include "loopmix/speed_fx.h"
 
-using bitchord::speed::SpeedStretch;
+using bitchord::speed::SongRenderer;
 
 namespace {
 
-SpeedStretch* From(jlong handle) { return reinterpret_cast<SpeedStretch*>(handle); }
+SongRenderer* From(jlong handle) { return reinterpret_cast<SongRenderer*>(handle); }
 
 jshortArray ToArray(JNIEnv* env, const std::vector<int16_t>& samples) {
   jshortArray result = env->NewShortArray(jsize(samples.size()));
@@ -28,9 +28,11 @@ jshortArray ToArray(JNIEnv* env, const std::vector<int16_t>& samples) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_com_music_bitchord_mixed_SpeedStretch_nativeCreate(JNIEnv*, jclass, jint sampleRate, jdouble rate) {
+Java_com_music_bitchord_mixed_SpeedStretch_nativeCreate(JNIEnv*, jclass, jint sampleRate, jdouble rate,
+                                                        jboolean keepPitch, jboolean reverb) {
   if (sampleRate <= 0 || !(rate > 0.25 && rate < 4.0)) return 0;
-  return reinterpret_cast<jlong>(new (std::nothrow) SpeedStretch(sampleRate, rate));
+  return reinterpret_cast<jlong>(
+      new (std::nothrow) SongRenderer(sampleRate, rate, keepPitch == JNI_TRUE, reverb == JNI_TRUE));
 }
 
 JNIEXPORT jshortArray JNICALL

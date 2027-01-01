@@ -161,6 +161,24 @@ object AudioDecoder {
         } != null
     }
 
+    /** As above for what lies between [startSeconds] and [endSeconds] only. */
+    fun streamStereo(
+        source: MediaDataSource,
+        startSeconds: Double,
+        endSeconds: Double,
+        abort: () -> Boolean,
+        onChunk: (left: FloatArray, right: FloatArray, atSeconds: Double, sampleRate: Int) -> Unit,
+    ): Boolean {
+        val left = ArrayList<FloatArray>(1)
+        val right = ArrayList<FloatArray>(1)
+        return decodeRaw(source, startSeconds, endSeconds, abort) { buffer, info, channels, rate ->
+            left.clear()
+            right.clear()
+            toStereo(buffer, info, channels, left, right)
+            onChunk(left[0], right[0], info.presentationTimeUs / 1_000_000.0, rate)
+        } != null
+    }
+
     /** Past the end of anything that is played. */
     private const val WHOLE_SECONDS = 24 * 3600.0
 

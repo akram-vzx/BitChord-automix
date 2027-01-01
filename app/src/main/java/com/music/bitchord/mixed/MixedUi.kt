@@ -17,6 +17,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** The mixed playlists' accent: the blue of iOS, for what can be tapped and what is switched on. */
+internal val MIXED_ACCENT = Color(0xFF0A84FF)
+
 /** Beside the tempo of a song whose speed was changed: two arrows, up for faster and down for slower. */
 @Composable
 internal fun SpeedBadge(rate: Double, modifier: Modifier = Modifier) {

@@ -113,7 +113,6 @@ private data class HeldSong(val song: Song, val bounds: Rect, val own: Boolean)
 
 private val SONG_H = 72.dp
 private val PILL_H = 52.dp
-private val GREEN = Color(0xFF1ED760)
 
 /**
  * A mixed playlist's page: the songs in Spotify's edit layout — artwork, title,
@@ -468,13 +467,17 @@ fun MixedPlaylistScreen(
             MixedSpeedSheet(
                 hazeState = hazeState,
                 baseBpm = own.bpm,
-                initialRate = playlist.rateOf(song),
+                song = song,
+                initial = playlist.soundOf(song),
                 previous = songs.getOrNull(index - 1)?.let(::neighbour),
                 next = songs.getOrNull(index + 1)?.let(::neighbour),
-                onSave = { rate ->
+                // Only one thing is heard at a time while a preview plays.
+                onPreview = { host.pause() },
+                onSave = { sound ->
                     speeding = null
-                    val before = playlist.rateOf(song)
-                    val wanted = MixedRenders.normalise(rate)
+                    val before = playlist.soundOf(song)
+                    val wanted = sound.copy(rate = MixedRenders.normalise(sound.rate))
+                        .let { if (it.rate == 1.0) it.copy(pitchLock = true) else it }
                     if (wanted != before && speedJob?.isActive != true) {
                         speedHidden = false
                         speedJob = MixedRenders.apply(playlist.id, song, wanted) { done ->
@@ -482,7 +485,7 @@ fun MixedPlaylistScreen(
                             // What is queued for this playlist moves to the new file.
                             val now = MixedPlaylists.get(playlist.id)
                             if (done && now != null && MixedPlayback.activeId() == playlist.id) {
-                                host.retune(now.played(song), before / wanted)
+                                host.retune(now.played(song), before.rate / wanted.rate)
                             }
                         }
                     }
@@ -495,7 +498,7 @@ fun MixedPlaylistScreen(
         if (speedJob != null && !speedHidden) {
             MixedProgressAlert(
                 hazeState = hazeState,
-                title = "Changing speed",
+                title = "Applying changes",
                 line = "Making the new file ${(progress.fraction * 100).roundToInt()}%",
                 detail = "\u201c${progress.title}\u201d",
                 cancelLabel = "Cancel",
@@ -772,12 +775,15 @@ private fun SongRow(
                 tempo != null -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val rate = MixedRenders.rateOf(song.localUri)
-                        SpeedBadge(rate)
-                        if (rate != 1.0) Spacer(Modifier.width(5.dp))
                         Text(MixOrdering.bpmLabel(tempo.bpm), fontSize = 14.sp, color = palette.onBackground)
+                        if (rate != 1.0) Spacer(Modifier.width(5.dp))
+                        SpeedBadge(rate)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        tempo.key?.let { CamelotBadge(it); Spacer(Modifier.width(6.dp)) }
+                        tempo.key?.let {
+                            CamelotBadge(it.transposed(MixedRenders.soundOf(song.localUri).semitones))
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Text(formatDuration(song.durationText), fontSize = 14.sp, color = palette.onBackgroundVariant)
                     }
                 }

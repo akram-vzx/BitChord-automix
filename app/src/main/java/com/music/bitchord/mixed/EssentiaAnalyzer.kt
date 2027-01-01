@@ -45,7 +45,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Measures a song of a mixed playlist: its beats and downbeats with the small "beat this!" model (see
+ * Measures a song of a mixed playlist: its beats and downbeats with the "beat this!" model (see
  * [MixedModel]), then its tempo grid and key with essentia.js, which runs in a hidden WebView.
  *
  * The song is decoded here to mono PCM at 44.1 kHz and written to a temporary file; the page the WebView

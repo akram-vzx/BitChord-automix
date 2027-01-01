@@ -36,21 +36,29 @@ data class MixedPlaylist(
     val createdAt: Long = System.currentTimeMillis(),
     /** Songs whose speed was changed in this playlist: 1.1 plays it 10% faster. Absent means its own speed. */
     val speeds: Map<String, Double> = emptyMap(),
+    /** Songs whose pitch moves with their changed speed, instead of being kept. */
+    val freePitch: Set<String> = emptySet(),
+    /** Songs played with reverb in this playlist. */
+    val reverbed: Set<String> = emptySet(),
     /** Pairs whose mix the listener cancelled or removed: nothing is analysed or built for them until asked. */
     val declined: Set<String> = emptySet(),
 ) {
     fun rateOf(song: Song): Double = speeds[song.videoId] ?: 1.0
 
-    /** [song] as this playlist plays it: from its rendered file, and as long as that is, when its speed was changed. */
+    /** Everything changed about how [song] sounds here. */
+    fun soundOf(song: Song): SongSound =
+        SongSound(rateOf(song), pitchLock = song.videoId !in freePitch, reverb = song.videoId in reverbed)
+
+    /** [song] as this playlist plays it: from its rendered file, and as long as that is, when its sound was changed. */
     fun played(song: Song): Song {
-        val rate = rateOf(song)
-        if (rate == 1.0 || song.localUri == null) return song
-        val render = MixedRenders.uriFor(song.videoId, rate) ?: return song
-        return song.copy(localUri = render, durationText = MixedRenders.scaledClock(song.durationText, rate))
+        val sound = soundOf(song)
+        if (sound.isOwn || song.localUri == null) return song
+        val render = MixedRenders.uriFor(song.videoId, sound) ?: return song
+        return song.copy(localUri = render, durationText = MixedRenders.scaledClock(song.durationText, sound.rate))
     }
 
-    /** False while [song] has a changed speed whose file has not been made yet. */
-    fun isRendered(song: Song): Boolean = rateOf(song) == 1.0 || MixedRenders.uriFor(song.videoId, rateOf(song)) != null
+    /** False while [song] has a changed sound whose file has not been made yet. */
+    fun isRendered(song: Song): Boolean = soundOf(song).let { it.isOwn || MixedRenders.uriFor(song.videoId, it) != null }
 
     val browseId: String get() = MixedPlaylists.PREFIX + id
     val ready: List<Song> get() = songs.filter { it.localUri != null }
@@ -149,6 +157,8 @@ object MixedPlaylists {
                 songs = playlist.songs.filterIndexed { i, _ -> i != index },
                 transitions = playlist.transitions.filterKeys { key -> key.split(">").none { it == gone } },
                 speeds = playlist.speeds - gone,
+                freePitch = playlist.freePitch - gone,
+                reverbed = playlist.reverbed - gone,
                 declined = playlist.declined.filterNot { key -> key.split(">").any { it == gone } }.toSet(),
             )
             pruned(trimmed)
@@ -215,7 +225,8 @@ object MixedPlaylists {
         }
         fun node(song: Song): MixOrdering.Node {
             val tempo = MixedAnalysis.tempoOf(song)
-            return MixOrdering.Node((tempo?.bpm ?: 0.0) * playlist.rateOf(song), tempo?.key)
+            val sound = playlist.soundOf(song)
+            return MixOrdering.Node((tempo?.bpm ?: 0.0) * sound.rate, tempo?.key?.transposed(sound.semitones))
         }
         val order = MixOrdering.orderGroups(groups.map { MixOrdering.Group(node(it.first()), node(it.last())) })
         return order.flatMap { groups[it] }
@@ -339,14 +350,16 @@ object MixedPlaylists {
     // ---- storage ---------------------------------------------------------------
 
     /**
-     * Keeps [rate] as the speed of [videoId] in this playlist and moves the joins on either side of it to match.
-     * Only [MixedRenders] calls this, once the song's file at that speed exists.
+     * Keeps [sound] as how [videoId] is played in this playlist and moves the joins on either side of it to match
+     * its speed. Only [MixedRenders] calls this, once the song's file with that sound exists.
      */
-    internal fun setSpeed(id: String, videoId: String, rate: Double) {
+    internal fun setSound(id: String, videoId: String, sound: SongSound) {
         update(id) { playlist ->
             val speeds = HashMap(playlist.speeds)
-            if (rate == 1.0) speeds.remove(videoId) else speeds[videoId] = rate
-            retuned(playlist, playlist.copy(speeds = speeds))
+            if (sound.rate == 1.0) speeds.remove(videoId) else speeds[videoId] = sound.rate
+            val freePitch = if (sound.pitchLock) playlist.freePitch - videoId else playlist.freePitch + videoId
+            val reverbed = if (sound.reverb) playlist.reverbed + videoId else playlist.reverbed - videoId
+            retuned(playlist, playlist.copy(speeds = speeds, freePitch = freePitch, reverbed = reverbed))
         }
     }
 
@@ -438,6 +451,8 @@ object MixedPlaylists {
                                 "speeds",
                                 JSONObject().also { s -> playlist.speeds.forEach { (videoId, rate) -> if (kotlin.math.abs(rate - 1.0) > 1e-4) s.put(videoId, rate) } },
                             )
+                            put("freePitch", JSONArray(playlist.freePitch.toList()))
+                            put("reverbed", JSONArray(playlist.reverbed.toList()))
                             put("declined", JSONArray(playlist.declined.toList()))
                             put("songs", JSONArray().also { s -> playlist.songs.forEach { s.put(songJson(it)) } })
                             put(
@@ -483,7 +498,13 @@ object MixedPlaylists {
                 val speeds = HashMap<String, Double>()
                 obj.optJSONObject("speeds")?.let { s -> s.keys().forEach { key -> speeds[key] = s.optDouble(key, 1.0) } }
                 val declined = obj.optJSONArray("declined")?.let { d -> (0 until d.length()).map { d.optString(it) }.toSet() }.orEmpty()
-                pruned(MixedPlaylist(id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L), speeds, declined))
+                fun ids(name: String) = obj.optJSONArray(name)?.let { d -> (0 until d.length()).map { d.optString(it) }.toSet() }.orEmpty()
+                pruned(
+                    MixedPlaylist(
+                        id, obj.optString("title", "Mixed playlist"), songs, transitions, obj.optLong("created", 0L),
+                        speeds = speeds, freePitch = ids("freePitch"), reverbed = ids("reverbed"), declined = declined,
+                    ),
+                )
             }
         }.getOrDefault(emptyList())
     }

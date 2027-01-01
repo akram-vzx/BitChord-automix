@@ -121,8 +121,8 @@ object MixWaveCache {
     private fun toFor(needTo: Double) = kotlin.math.ceil((needTo + MARGIN) / STEP) * STEP
     private fun keyFor(song: Song, needFrom: Double, needTo: Double) = "${idOf(song)}|${fromFor(needFrom).toInt()}|${toFor(needTo).toInt()}"
 
-    /** A song at another speed is another waveform. */
-    private fun idOf(song: Song) = "${song.videoId}@${MixedRenders.rateOf(song.localUri)}"
+    /** A song with another sound is another waveform. */
+    private fun idOf(song: Song) = "${song.videoId}@${MixedRenders.soundOf(song.localUri)}"
 
     /** What is already decoded for that stretch, if anything — without decoding it. */
     fun peek(song: Song, needFrom: Double, needTo: Double): WaveSlice? {

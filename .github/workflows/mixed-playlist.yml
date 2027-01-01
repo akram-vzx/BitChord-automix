@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 env:
-  RELEASE_TAG: dev-test-2
-  RELEASE_NAME: dev test 2
+  RELEASE_TAG: dev-test-3
+  RELEASE_NAME: dev test 3
 
 jobs:
   build-mix-release:
@@ -19,17 +19,6 @@ jobs:
     steps:
     - name: Checkout Repository
       uses: actions/checkout@v4
-
-    # The app does not carry the model mixed playlists measure beats with: it
-    # downloads it from this release, and checks its size and SHA-256.
-    - name: Publish the beat model the app downloads
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-      run: |
-        gh release view mixed-models >/dev/null 2>&1 || gh release create mixed-models models/beat_this_small0.onnx \
-          --target "$GITHUB_SHA" --prerelease --latest=false --title "Mixed playlist models" \
-          --notes "The small beat_this model (CPJKU/beat_this, MIT), downloaded by the app for mixed playlists."
 
     - name: Set up JDK 17
       uses: actions/setup-java@v4

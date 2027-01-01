@@ -8,6 +8,10 @@ import kotlin.math.roundToInt
 /** A position on the Camelot wheel: 1..12 and A (minor) or B (major). */
 data class CamelotKey(val number: Int, val minor: Boolean) {
     val label: String get() = "$number${if (minor) 'A' else 'B'}"
+
+    /** The key [semitones] higher: a semitone is seven steps round the wheel. */
+    fun transposed(semitones: Int): CamelotKey =
+        if (semitones == 0) this else CamelotKey(Math.floorMod(number - 1 + 7 * semitones, 12) + 1, minor)
 }
 
 object Camelot {
