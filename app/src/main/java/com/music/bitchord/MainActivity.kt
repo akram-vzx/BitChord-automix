@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.mixed.atRate
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -610,6 +611,11 @@ private fun BitChordApp(
     // rather than inside the bar because the page's scroll is what drives it,
     // and the page is a sibling of the bar rather than a child.
     val navBarScroll = rememberFloatingTabBarScrollConnection()
+    // In the mixer the bar is always the small one: nothing in there scrolls the page it belongs to.
+    val mixerOpen by com.music.bitchord.mixed.MixedUiState.editorOpen.collectAsStateWithLifecycle()
+    LaunchedEffect(mixerOpen, navBarScroll.isInline) {
+        if (mixerOpen && !navBarScroll.isInline) navBarScroll.inline()
+    }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     // Explore loads the first time it's shown, not at launch beside Home.
     LaunchedEffect(selectedTab) {
@@ -1014,7 +1020,7 @@ private fun BitChordApp(
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
     val historyState by viewModel.history.collectAsStateWithLifecycle()
-    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val recordedLyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val lyricsSource by viewModel.lyricsSource.collectAsStateWithLifecycle()
     val lyricsChecked by viewModel.lyricsChecked.collectAsStateWithLifecycle()
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsStateWithLifecycle()
@@ -1123,6 +1129,17 @@ private fun BitChordApp(
             browseId = playlist.browseId,
         )
     }
+    // Mixed playlists sit on the same shelf, marked "Mixed" in gold on their cover.
+    val mixedPlaylists by com.music.bitchord.mixed.MixedPlaylists.playlists.collectAsStateWithLifecycle()
+    val mixedPlaylistItems = mixedPlaylists.map { playlist ->
+        ShelfItem(
+            title = playlist.title,
+            subtitle = "${playlist.songs.size} tracks · Mixed",
+            thumbnailUrl = playlist.coverUrl,
+            videoId = null,
+            browseId = playlist.browseId,
+        )
+    }
     // What a browse id is recorded under in Downloads.collections, when it names
     // a release downloaded whole — see BrowseTarget.downloadId. A downloaded
     // playlist's own page and its card both carry the id under the
@@ -1174,6 +1191,9 @@ private fun BitChordApp(
     }
     val controller = rememberMediaController()
     val player = rememberPlayerState(controller)
+    // A mixed playlist's song can be playing sped up or slowed: its lyrics are read at that speed.
+    val lyricsRate = com.music.bitchord.mixed.MixedRenders.rateOf(player.song?.localUri)
+    val lyrics = remember(recordedLyrics, lyricsRate) { recordedLyrics?.atRate(lyricsRate) }
     val queueUndo by QueueScreenUndo.notice.collectAsStateWithLifecycle()
     // A music video's picture follows this controller's clock — see [MusicVideoEngine].
     DisposableEffect(controller) {
@@ -1297,9 +1317,12 @@ private fun BitChordApp(
                 // track it was skipped to, so it reports no duration at all —
                 // and a lookup that waits for one waits for ever, which left
                 // the lyrics of a paused track loading until it was played.
-                player.durationMs.takeIf { ms -> ms > 0L } ?: it.durationMillis(),
+                com.music.bitchord.mixed.recordedDurationMs(
+                    it,
+                    player.durationMs.takeIf { ms -> ms > 0L } ?: it.durationMillis(),
+                ),
                 it.albumName,
-                it.localUri,
+                com.music.bitchord.mixed.lyricsUri(it),
             )
         }
     }
@@ -1641,6 +1664,9 @@ private fun BitChordApp(
         if (allSongs.getOrNull(allIndex)?.isUnresolvedSpotify == true) return
         val songs = allSongs.filterNot { it.isUnresolvedSpotify }
         val index = songs.indexOf(allSongs.getOrNull(allIndex)).coerceAtLeast(0)
+        // Anything that is not a mixed playlist's own page ends the mixed playback: its joins
+        // and its full-effort analysis belong to that playlist alone.
+        if (!com.music.bitchord.mixed.MixedPlaylists.isMixed(source.id)) com.music.bitchord.mixed.MixedPlayback.activate(null)
         playRequestGeneration++
         activeRadioSeed = null
         scope.launch {
@@ -3587,7 +3613,43 @@ private fun BitChordApp(
                                 }
                                 // This page's songs being rearranged, drawn in place of its list.
                                 val reordering = reorderTarget?.takeIf { it.browseId == page.browseId }
-                                DetailScreen(
+                                if (com.music.bitchord.mixed.MixedPlaylists.isMixed(page.browseId)) {
+                                    // A mixed playlist has its own page: the songs in Spotify's layout, with the joins between them.
+                                    com.music.bitchord.mixed.MixedPlaylistScreen(
+                                        browseId = page.browseId,
+                                        currentVideoId = player.song?.videoId,
+                                        isPlaying = player.isPlaying,
+                                        contentPadding = listPadding,
+                                        onBack = { navigator.pop() },
+                                        onPlay = { songs, index ->
+                                            playFrom(songs, index, QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId))
+                                        },
+                                        host = remember { com.music.bitchord.mixed.MixedPreviewHost { controller } },
+                                        hazeState = hazeState,
+                                        onOpenAlbum = { song ->
+                                            song.albumId?.let { id ->
+                                                viewModel.openDetail(id, song.albumName ?: song.title, song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+                                            }
+                                        },
+                                        onOpenArtist = { song ->
+                                            // One credit has one page; a collaboration is asked which.
+                                            val credited = song.openableArtists()
+                                            if (credited.size > 1) {
+                                                artistPickerTarget = song
+                                            } else {
+                                                credited.firstOrNull()?.let { only ->
+                                                    only.browseId?.let { id ->
+                                                        viewModel.openDetail(id, only.name, context.getString(R.string.artist), null, BrowseType.ARTIST)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onAddToPlaylist = { song ->
+                                            viewModel.loadPlaylists()
+                                            playlistTarget = song
+                                        },
+                                    )
+                                } else DetailScreen(
                                     page = page,
                                     currentSong = player.song,
                                     isPlaying = player.isPlaying,
@@ -4056,7 +4118,7 @@ private fun BitChordApp(
                                     pullState = libraryPull,
                                     contentPadding = listPadding,
                                     links = libraryLinks(),
-                                    deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                                    deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems + mixedPlaylistItems,
                                 )
                             }
                         }
@@ -4144,348 +4206,354 @@ private fun BitChordApp(
                         )
                     }
 
-                    FrostedTopBar(
-                        title = when (route) {
-                            AppRoute.Spotify -> stringResource(R.string.spotify)
-                            AppRoute.Downloads -> stringResource(R.string.downloads)
-                            AppRoute.Discord -> "Discord"
-                            AppRoute.History -> stringResource(R.string.history)
-                            is AppRoute.LibraryShowAll -> route.shelf.title
-                            is AppRoute.ArtistShelf -> route.shelf.title
-                            AppRoute.Moods -> stringResource(R.string.find_your_mood)
-                            AppRoute.AccountScrobbling -> stringResource(R.string.account_scrobbling)
-                            AppRoute.Sources -> stringResource(R.string.sources)
-                            AppRoute.ListenTogether -> stringResource(R.string.listen_together)
-                            AppRoute.WearOs -> stringResource(R.string.wear_os_page_title)
-                            AppRoute.Connect -> stringResource(R.string.connect_to_pc)
-                            AppRoute.DriveBackup -> stringResource(R.string.drive_backup_title)
-                            AppRoute.DriveDevices -> stringResource(R.string.drive_devices_title)
-                            AppRoute.Equalizer -> stringResource(R.string.equalizer)
-                            AppRoute.Settings -> stringResource(R.string.settings)
-                            is AppRoute.SettingsSection -> stringResource(route.category.title)
-                            is AppRoute.SettingsChoice -> stringResource(route.choice.title)
-                            AppRoute.EqualizerPresets -> stringResource(R.string.equalizer_preset)
-                            AppRoute.Replay -> stringResource(R.string.replay)
-                            null -> when {
-                                detail != null && detailActiveShelf != null -> detailActiveShelf?.title.orEmpty()
-                                detail != null -> detail.title
-                                selectedMoodGenre != null -> selectedMoodGenre?.title.orEmpty()
-                                else -> tabs[selectedTab].let {
-                                    if (it.label == "Play") stringResource(R.string.listen_now) else it.label
-                                }
-                            }
-                        },
-                        // Every page, in either material, uses separated floating
-                        // circles over the shared gradient — no full-width pane.
-                        transparentBackdrop = true,
-                        artworkPageChrome = true,
-                        backButtonHazeState = hazeState,
-                        trailingTitle = if (detail != null && detailActiveShelf != null) detail.title else null,
-                        // Search has no large in-list header to hand the title back to —
-                        // the field takes that space — so its bar title is always up.
-                        scrolled = {
-                            when {
-                                // The page leads with its own large "Replay", so the bar
-                                // stays out of the way until that has been scrolled off.
-                                route == AppRoute.Replay -> replayScrolled
-                                route != null -> true
-                                detail != null && detailActiveShelf != null -> true
-                                detail != null -> detailScrolled
-                                selectedMoodGenre != null -> true
-                                else -> scrolled || selectedTab == TAB_SEARCH
-                            }
-                        },
-                        refreshing = currentFeed != null && currentFeed in refreshing,
-                        pullFraction = { currentPull?.distanceFraction ?: 0f },
-                        // The same step the back gesture takes — see [goBack] —
-                        // offered on anything pushed over a tab.
-                        onBack = when {
-                            route != null || detail != null || selectedMoodGenre != null -> goBack
-                            else -> null
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter),
-                        // Only on the Search tab itself, not on anything pushed over it.
-                        accessory = if (
-                            selectedTab == TAB_SEARCH && route == null && detail == null && selectedMoodGenre == null
-                        ) {
-                            {
-                                // The search field lives up here in the bar, beside the
-                                // account photo, so it answers the nav bar's Search tap
-                                // itself: focus and keyboard, the way the page used to.
-                                val keyboard = LocalSoftwareKeyboardController.current
-                                LaunchedEffect(searchFocusRequested) {
-                                    if (searchFocusRequested) {
-                                        searchFieldFocus.requestFocus()
-                                        keyboard?.show()
-                                        searchFocusRequested = false
+                    if (!com.music.bitchord.mixed.MixedUiState.editorOpen.collectAsStateWithLifecycle().value) {
+                        FrostedTopBar(
+                            title = when (route) {
+                                AppRoute.Spotify -> stringResource(R.string.spotify)
+                                AppRoute.Downloads -> stringResource(R.string.downloads)
+                                AppRoute.Discord -> "Discord"
+                                AppRoute.History -> stringResource(R.string.history)
+                                is AppRoute.LibraryShowAll -> route.shelf.title
+                                is AppRoute.ArtistShelf -> route.shelf.title
+                                AppRoute.Moods -> stringResource(R.string.find_your_mood)
+                                AppRoute.AccountScrobbling -> stringResource(R.string.account_scrobbling)
+                                AppRoute.Sources -> stringResource(R.string.sources)
+                                AppRoute.ListenTogether -> stringResource(R.string.listen_together)
+                                AppRoute.WearOs -> stringResource(R.string.wear_os_page_title)
+                                AppRoute.Connect -> stringResource(R.string.connect_to_pc)
+                                AppRoute.DriveBackup -> stringResource(R.string.drive_backup_title)
+                                AppRoute.DriveDevices -> stringResource(R.string.drive_devices_title)
+                                AppRoute.Equalizer -> stringResource(R.string.equalizer)
+                                AppRoute.Settings -> stringResource(R.string.settings)
+                                is AppRoute.SettingsSection -> stringResource(route.category.title)
+                                is AppRoute.SettingsChoice -> stringResource(route.choice.title)
+                                AppRoute.EqualizerPresets -> stringResource(R.string.equalizer_preset)
+                                AppRoute.Replay -> stringResource(R.string.replay)
+                                null -> when {
+                                    detail != null && detailActiveShelf != null -> detailActiveShelf?.title.orEmpty()
+                                    detail != null -> detail.title
+                                    selectedMoodGenre != null -> selectedMoodGenre?.title.orEmpty()
+                                    else -> tabs[selectedTab].let {
+                                        if (it.label == "Play") stringResource(R.string.listen_now) else it.label
                                     }
                                 }
-                                SearchField(
-                                    query = query,
-                                    onQueryChange = viewModel::onQueryChange,
-                                    onSubmit = viewModel::submitSearch,
-                                    focusRequester = searchFieldFocus,
-                                    placeholder = org.jetbrains.compose.resources.stringResource(
-                                        if (searchSource == SearchSource.LIBRARY) {
-                                            SharedRes.string.search_library_hint
-                                        } else if (searchSource == SearchSource.ADDONS) {
-                                            SharedRes.string.search_addons_hint
-                                        } else {
-                                            SharedRes.string.search_hint
-                                        },
-                                    ),
-                                )
-                            }
-                        } else null,
-                        actions = {
-                            // This is intentionally scoped to Listen together: the
-                            // round-trip time is meaningful while coordinating a
-                            // party, but would be noise in the rest of the app.
-                            if (route == AppRoute.ListenTogether) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                ) {
-                                    when (val state = partyServerStatus) {
-                                        is ServerConnectionState.CustomFallback -> {
-                                            Icon(
-                                                Icons.Rounded.CloudOff,
-                                                contentDescription = stringResource(R.string.listen_together_top_bar_fallback, stringResource(R.string.listen_together_ping, state.latencyMs)),
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                text = stringResource(R.string.listen_together_ping, state.latencyMs),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        is ServerConnectionState.CustomOnline -> {
-                                            Text(
-                                                text = stringResource(R.string.listen_together_ping, state.latencyMs),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        is ServerConnectionState.DefaultOnline -> {
-                                            Text(
-                                                text = stringResource(R.string.listen_together_ping, state.latencyMs),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        ServerConnectionState.Checking -> {
-                                            Text(
-                                                text = stringResource(R.string.listen_together_server_checking),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        ServerConnectionState.Offline -> {
-                                            Text(
-                                                text = stringResource(R.string.listen_together_server_offline_dash),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1,
-                                            )
+                            },
+                            // Every page, in either material, uses separated floating
+                            // circles over the shared gradient — no full-width pane.
+                            transparentBackdrop = true,
+                            artworkPageChrome = true,
+                            backButtonHazeState = hazeState,
+                            trailingTitle = if (detail != null && detailActiveShelf != null) detail.title else null,
+                            // Search has no large in-list header to hand the title back to —
+                            // the field takes that space — so its bar title is always up.
+                            scrolled = {
+                                when {
+                                    // The page leads with its own large "Replay", so the bar
+                                    // stays out of the way until that has been scrolled off.
+                                    route == AppRoute.Replay -> replayScrolled
+                                    route != null -> true
+                                    detail != null && detailActiveShelf != null -> true
+                                    detail != null -> detailScrolled
+                                    selectedMoodGenre != null -> true
+                                    else -> scrolled || selectedTab == TAB_SEARCH
+                                }
+                            },
+                            refreshing = currentFeed != null && currentFeed in refreshing,
+                            pullFraction = { currentPull?.distanceFraction ?: 0f },
+                            // The same step the back gesture takes — see [goBack] —
+                            // offered on anything pushed over a tab.
+                            onBack = when {
+                                route != null || detail != null || selectedMoodGenre != null -> goBack
+                                else -> null
+                            },
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            // Only on the Search tab itself, not on anything pushed over it.
+                            accessory = if (
+                                selectedTab == TAB_SEARCH && route == null && detail == null && selectedMoodGenre == null
+                            ) {
+                                {
+                                    // The search field lives up here in the bar, beside the
+                                    // account photo, so it answers the nav bar's Search tap
+                                    // itself: focus and keyboard, the way the page used to.
+                                    val keyboard = LocalSoftwareKeyboardController.current
+                                    LaunchedEffect(searchFocusRequested) {
+                                        if (searchFocusRequested) {
+                                            searchFieldFocus.requestFocus()
+                                            keyboard?.show()
+                                            searchFocusRequested = false
                                         }
                                     }
-                                }
-                            }
-                            // Only worth surfacing where there's room for it and it won't
-                            // be mistaken for a per-page action — Home, at rest.
-                            if (route == null && detail == null && selectedTab == TAB_HOME) {
-                                updateNotice?.let { update ->
-                                    UpdateAvailableAction(
-                                        version = update.version,
-                                        onClick = { showUpdateDialog = true },
+                                    SearchField(
+                                        query = query,
+                                        onQueryChange = viewModel::onQueryChange,
+                                        onSubmit = viewModel::submitSearch,
+                                        focusRequester = searchFieldFocus,
+                                        placeholder = org.jetbrains.compose.resources.stringResource(
+                                            if (searchSource == SearchSource.LIBRARY) {
+                                                SharedRes.string.search_library_hint
+                                            } else if (searchSource == SearchSource.ADDONS) {
+                                                SharedRes.string.search_addons_hint
+                                            } else {
+                                                SharedRes.string.search_hint
+                                            },
+                                        ),
                                     )
                                 }
-                            }
-                            // None on Settings or the pages opened from it: those are
-                            // about the account, and the photo would only reopen them.
-                            if (!(route != null && AppRoute.Settings in navigator)) {
-                                // Left of the account photo, and only on Library itself:
-                                // a history is a record of what was played, which reads
-                                // as that tab's business rather than every tab's.
-                                if (route == null && detail == null && selectedTab == TAB_LIBRARY) {
-                                    IconButton(
-                                        onClick = {
-                                            navigator.push(AppRoute.History)
-                                            viewModel.loadHistory()
-                                        },
+                            } else null,
+                            actions = {
+                                // This is intentionally scoped to Listen together: the
+                                // round-trip time is meaningful while coordinating a
+                                // party, but would be noise in the rest of the app.
+                                if (route == AppRoute.ListenTogether) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
                                     ) {
-                                        Icon(
-                                            Icons.Rounded.History,
-                                            contentDescription = stringResource(R.string.listening_history),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-                                // Left of the account photo, and only on a Library
-                                // "Show all" grid — the same control the Downloads
-                                // folder offers (see `LocalSearchField`), adapted to
-                                // the one thing a playlist or album card carries: a
-                                // title.
-                                // The Playlists and Albums pages carry their own sort
-                                // control under the search field.
-                                if (route is AppRoute.LibraryShowAll && !usesSpotifyStylePage(route.shelf)) {
-                                    Box {
-                                        IconButton(onClick = { librarySortMenuOpen = true }) {
-                                            Icon(
-                                                Icons.Rounded.Sort,
-                                                contentDescription = stringResource(R.string.sort_library),
-                                                tint = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = librarySortMenuOpen,
-                                            onDismissRequest = { librarySortMenuOpen = false },
-                                        ) {
-                                            LibrarySort.entries.forEach { option ->
-                                                DropdownMenuItem(
-                                                    text = { Text(option.localizedLabel()) },
-                                                    trailingIcon = if (option == librarySort) {
-                                                        { Icon(Icons.Rounded.Check, contentDescription = null) }
-                                                    } else null,
-                                                    onClick = {
-                                                        AppSettings.setLibrarySort(option)
-                                                        librarySortMenuOpen = false
-                                                    },
+                                        when (val state = partyServerStatus) {
+                                            is ServerConnectionState.CustomFallback -> {
+                                                Icon(
+                                                    Icons.Rounded.CloudOff,
+                                                    contentDescription = stringResource(R.string.listen_together_top_bar_fallback, stringResource(R.string.listen_together_ping, state.latencyMs)),
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.listen_together_ping, state.latencyMs),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            is ServerConnectionState.CustomOnline -> {
+                                                Text(
+                                                    text = stringResource(R.string.listen_together_ping, state.latencyMs),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            is ServerConnectionState.DefaultOnline -> {
+                                                Text(
+                                                    text = stringResource(R.string.listen_together_ping, state.latencyMs),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            ServerConnectionState.Checking -> {
+                                                Text(
+                                                    text = stringResource(R.string.listen_together_server_checking),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            ServerConnectionState.Offline -> {
+                                                Text(
+                                                    text = stringResource(R.string.listen_together_server_offline_dash),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1,
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                // Sort, only on an album or playlist page or a device
-                                // folder — an artist page has no single track list to
-                                // reorder. A folder's opens its own menu: its sort
-                                // orders, and list or grid for its tabs.
-                                //
-                                // Search and the overflow flank it, as the share and
-                                // "…" pair do on Apple Music's album page: the header
-                                // below is left with just the sleeve, the title and
-                                // Shuffle / Play / Add.
-                                if ((isReleaseDetail || isLocalDetail) && detail != null) {
-                                    val releaseSongs = (detail.songs as? UiState.Success)?.data.orEmpty()
-                                    if (releaseSongs.isNotEmpty()) {
-                                        IconButton(onClick = { detailSearching = !detailSearching }) {
-                                            Icon(
-                                                if (detailSearching) Icons.Rounded.Close else BitChordIcons.Search,
-                                                contentDescription = stringResource(
-                                                    if (detailSearching) R.string.close_search else R.string.search_this_list,
-                                                ),
-                                                tint = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    }
-                                    // The menu itself is [FrostedSortMenu], composed
-                                    // with the app's other frosted overlays further
-                                    // down — in the main hierarchy, where the haze
-                                    // can see the content it blurs.
-                                    IconButton(
-                                        onClick = { if (isLocalDetail) folderMenuOpen = true else songSortMenuOpen = true },
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Sort,
-                                            contentDescription = stringResource(
-                                                if (isLocalDetail) R.string.sort_music else R.string.sort_songs,
-                                            ),
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                // Only worth surfacing where there's room for it and it won't
+                                // be mistaken for a per-page action — Home, at rest.
+                                if (route == null && detail == null && selectedTab == TAB_HOME) {
+                                    updateNotice?.let { update ->
+                                        UpdateAvailableAction(
+                                            version = update.version,
+                                            onClick = { showUpdateDialog = true },
                                         )
                                     }
-                                    if (isReleaseDetail && releaseSongs.isNotEmpty()) {
-                                        // The page's own tracks, in the order the page
-                                        // shows them, so the sheet has them already and
-                                        // Play, Shuffle and Open are the buttons beside
-                                        // the one that opened it rather than rows on it.
-                                        // Download lives in the sheet too — and the
-                                        // tracks arrive stamped with the album they came
-                                        // off, which is what the download record groups
-                                        // them under.
+                                }
+                                // None on Settings or the pages opened from it: those are
+                                // about the account, and the photo would only reopen them.
+                                if (!(route != null && AppRoute.Settings in navigator)) {
+                                    // Left of the account photo, and only on Library itself:
+                                    // a history is a record of what was played, which reads
+                                    // as that tab's business rather than every tab's.
+                                    if (route == null && detail == null && selectedTab == TAB_LIBRARY) {
                                         IconButton(
-                                            modifier = Modifier.menuAnchor(),
                                             onClick = {
-                                                openBrowseMenu(BrowseTarget(
-                                                    browseId = detail.browseId,
-                                                    title = detail.title,
-                                                    subtitle = detail.subtitle,
-                                                    thumbnailUrl = detail.thumbnailUrl,
-                                                    type = detail.type,
-                                                    songs = loadedWhole(releaseSongs, detail.continuation).sortedForDetail(songSort).map { song ->
-                                                        if (detail.type == BrowseType.ALBUM) {
-                                                            song.copy(albumName = song.albumName ?: detail.title)
-                                                        } else {
-                                                            song
-                                                        }
-                                                    },
-                                                    fromCard = false,
-                                                    downloadId = downloadIdFor(detail.browseId),
-                                                ))
+                                                navigator.push(AppRoute.History)
+                                                viewModel.loadHistory()
                                             },
                                         ) {
                                             Icon(
-                                                Icons.Rounded.MoreHoriz,
-                                                contentDescription = stringResource(R.string.more),
+                                                Icons.Rounded.History,
+                                                contentDescription = stringResource(R.string.listening_history),
                                                 tint = MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                     }
-                                }
-                                // Left of the account photo, on an artist page: iOS's
-                                // share glyph, sending the artist's channel link — the
-                                // one YouTube Music itself shares for an artist.
-                                if (detail != null && !isLocalDetail && detail.type == BrowseType.ARTIST &&
-                                    detailActiveShelf == null && detail.browseId.startsWith("UC")
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(
-                                                    Intent.EXTRA_TEXT,
-                                                    "https://music.youtube.com/channel/${detail.browseId}",
+                                    // Left of the account photo, and only on a Library
+                                    // "Show all" grid — the same control the Downloads
+                                    // folder offers (see `LocalSearchField`), adapted to
+                                    // the one thing a playlist or album card carries: a
+                                    // title.
+                                    // The Playlists and Albums pages carry their own sort
+                                    // control under the search field.
+                                    if (route is AppRoute.LibraryShowAll && !usesSpotifyStylePage(route.shelf)) {
+                                        Box {
+                                            IconButton(onClick = { librarySortMenuOpen = true }) {
+                                                Icon(
+                                                    Icons.Rounded.Sort,
+                                                    contentDescription = stringResource(R.string.sort_library),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
                                                 )
                                             }
-                                            context.startActivity(Intent.createChooser(sendIntent, detail.title))
-                                        },
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.IosShare,
-                                            contentDescription = stringResource(R.string.share),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
+                                            DropdownMenu(
+                                                expanded = librarySortMenuOpen,
+                                                onDismissRequest = { librarySortMenuOpen = false },
+                                            ) {
+                                                LibrarySort.entries.forEach { option ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(option.localizedLabel()) },
+                                                        trailingIcon = if (option == librarySort) {
+                                                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                                                        } else null,
+                                                        onClick = {
+                                                            AppSettings.setLibrarySort(option)
+                                                            librarySortMenuOpen = false
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
+                                    // Sort, only on an album or playlist page or a device
+                                    // folder — an artist page has no single track list to
+                                    // reorder. A folder's opens its own menu: its sort
+                                    // orders, and list or grid for its tabs.
+                                    //
+                                    // Search and the overflow flank it, as the share and
+                                    // "…" pair do on Apple Music's album page: the header
+                                    // below is left with just the sleeve, the title and
+                                    // Shuffle / Play / Add.
+                                    if ((isReleaseDetail || isLocalDetail) && detail != null) {
+                                        val releaseSongs = (detail.songs as? UiState.Success)?.data.orEmpty()
+                                        if (releaseSongs.isNotEmpty() && !com.music.bitchord.mixed.MixedPlaylists.isMixed(detail.browseId)) {
+                                            IconButton(onClick = { detailSearching = !detailSearching }) {
+                                                Icon(
+                                                    if (detailSearching) Icons.Rounded.Close else BitChordIcons.Search,
+                                                    contentDescription = stringResource(
+                                                        if (detailSearching) R.string.close_search else R.string.search_this_list,
+                                                    ),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                        // The menu itself is [FrostedSortMenu], composed
+                                        // with the app's other frosted overlays further
+                                        // down — in the main hierarchy, where the haze
+                                        // can see the content it blurs.
+                                        if (!com.music.bitchord.mixed.MixedPlaylists.isMixed(detail.browseId)) {
+                                            IconButton(
+                                                onClick = { if (isLocalDetail) folderMenuOpen = true else songSortMenuOpen = true },
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Sort,
+                                                    contentDescription = stringResource(
+                                                        if (isLocalDetail) R.string.sort_music else R.string.sort_songs,
+                                                    ),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                        if (com.music.bitchord.mixed.MixedPlaylists.isMixed(detail.browseId)) {
+                                        com.music.bitchord.mixed.MixedTopMenu()
+                                    } else if (isReleaseDetail && releaseSongs.isNotEmpty()) {
+                                            // The page's own tracks, in the order the page
+                                            // shows them, so the sheet has them already and
+                                            // Play, Shuffle and Open are the buttons beside
+                                            // the one that opened it rather than rows on it.
+                                            // Download lives in the sheet too — and the
+                                            // tracks arrive stamped with the album they came
+                                            // off, which is what the download record groups
+                                            // them under.
+                                            IconButton(
+                                                modifier = Modifier.menuAnchor(),
+                                                onClick = {
+                                                    openBrowseMenu(BrowseTarget(
+                                                        browseId = detail.browseId,
+                                                        title = detail.title,
+                                                        subtitle = detail.subtitle,
+                                                        thumbnailUrl = detail.thumbnailUrl,
+                                                        type = detail.type,
+                                                        songs = loadedWhole(releaseSongs, detail.continuation).sortedForDetail(songSort).map { song ->
+                                                            if (detail.type == BrowseType.ALBUM) {
+                                                                song.copy(albumName = song.albumName ?: detail.title)
+                                                            } else {
+                                                                song
+                                                            }
+                                                        },
+                                                        fromCard = false,
+                                                        downloadId = downloadIdFor(detail.browseId),
+                                                    ))
+                                                },
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.MoreHoriz,
+                                                    contentDescription = stringResource(R.string.more),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // Left of the account photo, on an artist page: iOS's
+                                    // share glyph, sending the artist's channel link — the
+                                    // one YouTube Music itself shares for an artist.
+                                    if (detail != null && !isLocalDetail && detail.type == BrowseType.ARTIST &&
+                                        detailActiveShelf == null && detail.browseId.startsWith("UC")
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "https://music.youtube.com/channel/${detail.browseId}",
+                                                    )
+                                                }
+                                                context.startActivity(Intent.createChooser(sendIntent, detail.title))
+                                            },
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.IosShare,
+                                                contentDescription = stringResource(R.string.share),
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                    // Left of the account photo, and only there while
+                                    // there is a batch to report on — see
+                                    // [TopBarDownloadButton], which decides that for
+                                    // itself rather than being told. Not on the page it
+                                    // opens, where it would only lead back to itself.
+                                    if (route != AppRoute.Downloads) {
+                                        TopBarDownloadButton(onClick = { navigator.push(AppRoute.Downloads) })
+                                    }
+                                    // Not on a release page, whose pill already carries
+                                    // three of its own controls — Apple Music leaves the
+                                    // profile off its album pages too.
+                                    if (!isReleaseDetail) TopBarAccountButton(
+                                        account = account,
+                                        onClick = {
+                                            if (signedIn) {
+                                                viewModel.loadChannels()
+                                                showAccountSelector = true
+                                            } else navigator.push(AppRoute.Settings)
+                                        },
+                                        onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
+                                    )
                                 }
-                                // Left of the account photo, and only there while
-                                // there is a batch to report on — see
-                                // [TopBarDownloadButton], which decides that for
-                                // itself rather than being told. Not on the page it
-                                // opens, where it would only lead back to itself.
-                                if (route != AppRoute.Downloads) {
-                                    TopBarDownloadButton(onClick = { navigator.push(AppRoute.Downloads) })
-                                }
-                                // Not on a release page, whose pill already carries
-                                // three of its own controls — Apple Music leaves the
-                                // profile off its album pages too.
-                                if (!isReleaseDetail) TopBarAccountButton(
-                                    account = account,
-                                    onClick = {
-                                        if (signedIn) {
-                                            viewModel.loadChannels()
-                                            showAccountSelector = true
-                                        } else navigator.push(AppRoute.Settings)
-                                    },
-                                    onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
-                                )
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
 
                     // Drawn before the bars so their own glass reads on top of it.
                     BottomFadeScrim(
@@ -5445,6 +5513,12 @@ private fun BitChordApp(
                 },
                 onCreate = { title, privacy ->
                     viewModel.createPlaylist(title, privacy, target)
+                },
+                onCreateMixed = { title ->
+                    val created = com.music.bitchord.mixed.MixedPlaylists.create(title)
+                    // The song it was opened for goes in too: downloaded first, then added.
+                    target?.let { com.music.bitchord.mixed.MixedPlaylists.addSongs(created.id, listOf(it)) }
+                    showQueueNotice("Mixed playlist created")
                 },
             )
         }
@@ -6465,6 +6539,9 @@ private fun BitChordApp(
         // Over the page and its frosted bars, under nothing but the alerts.
         DacVolumeHud(hazeState)
 
+        com.music.bitchord.mixed.MixedChromeHost.Render()
+        com.music.bitchord.mixed.MixedAlertHost.Render()
+
         blockedAddonSong?.let { song ->
             AddonBlockedAlert(
                 hazeState = hazeState,
@@ -6718,7 +6795,7 @@ private fun SongSort.localizedLabel(): String = when (this) {
 private fun String?.isDeviceFolder(): Boolean =
     this != null && startsWith("local:") &&
         !startsWith(Downloads.PLAYLIST_PREFIX) && !startsWith(LocalGroups.PREFIX) &&
-        !startsWith(OfflinePlaylists.PREFIX)
+        !startsWith(OfflinePlaylists.PREFIX) && !startsWith(com.music.bitchord.mixed.MixedPlaylists.PREFIX)
 
 /**
  * Whether [videoId] is the track playing, and is known to be playing YouTube's

@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.lockscreen
 
+import com.music.bitchord.mixed.atRate
 import android.os.Build
 import android.os.Bundle
 import android.text.format.DateFormat
@@ -1116,7 +1117,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
             return@LaunchedEffect
         }
         val embedded = withContext(Dispatchers.IO) {
-            song.localUri?.let { EmbeddedLyrics.forUri(context, it) }
+            com.music.bitchord.mixed.lyricsUri(song)?.let { EmbeddedLyrics.forUri(context, it) }
         }
         if (embedded != null && EmbeddedLyrics.isSynced(embedded)) {
             result = LockLyrics(embedded, true)
@@ -1133,7 +1134,7 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
                         videoId = song.videoId,
                         title = song.title,
                         artist = song.artist,
-                        durationMs = durationMs,
+                        durationMs = com.music.bitchord.mixed.recordedDurationMs(song, durationMs),
                         album = song.albumName,
                         sources = AppSettings.lyricsSources.value,
                         order = AppSettings.lyricsSourceOrder.value,
@@ -1144,5 +1145,9 @@ private fun rememberLockScreenLyrics(song: Song, durationMs: Long): LockLyrics {
         val lines = found?.lines?.takeIf { embedded == null || EmbeddedLyrics.isSynced(it) } ?: embedded ?: found?.lines
         result = LockLyrics(lines, true)
     }
-    return result
+    // Read at the speed of what is playing: a mixed playlist's song can be sped up or slowed.
+    val rate = com.music.bitchord.mixed.MixedRenders.rateOf(song.localUri)
+    return remember(result, rate) {
+        LockLyrics(result.lines?.let { it.atRate(rate) }, result.checked)
+    }
 }

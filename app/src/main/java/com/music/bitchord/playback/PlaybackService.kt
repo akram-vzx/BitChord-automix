@@ -1,5 +1,6 @@
 package com.music.bitchord.playback
 
+import com.music.bitchord.mixed.atRate
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -2635,9 +2636,19 @@ class PlaybackService : MediaLibraryService() {
             active = { requireNotNull(player) },
             standby = { requireNotNull(spare) },
             onHandoff = ::adoptPlayer,
-            analysisFor = { item -> trackAnalyzer.analysisFor(item.mediaId) },
+            // A mixed playlist's rendered copy of a song is read by scaling what was measured on the song;
+            // Automix's own analyzer, which keys by the song, never sees the copy.
+            analysisFor = { item ->
+                val uri = item.localConfiguration?.uri?.toString()
+                if (com.music.bitchord.mixed.MixedRenders.isRender(uri)) {
+                    com.music.bitchord.mixed.MixedAnalysis.analysisAt(item.mediaId, com.music.bitchord.mixed.MixedRenders.rateOf(uri))
+                        ?: com.music.bitchord.playback.smart.TrackAnalysis(trackId = item.mediaId)
+                } else {
+                    trackAnalyzer.analysisFor(item.mediaId)
+                }
+            },
             requestAnalysis = { item, durationMs ->
-                item.localConfiguration?.uri?.let { uri ->
+                item.localConfiguration?.uri?.takeUnless { com.music.bitchord.mixed.MixedRenders.isRender(it.toString()) }?.let { uri ->
                     trackAnalyzer.request(item.mediaId, uri, durationMs / 1000.0)
                 }
             },
@@ -2709,6 +2720,22 @@ class PlaybackService : MediaLibraryService() {
                     trackAnalyzer.mixWaveform(item.mediaId, uri, durationMs / 1000.0, from, to, bins)
                 }
             },
+            // Each sink's loop-mix port rides on its transition filter, so the
+            // player and the port trade roles together at every handoff.
+            loopPortOf = { target ->
+                when {
+                    target === player -> activeFilter.loop
+                    target === spare -> spareFilter.loop
+                    else -> null
+                }
+            },
+            loopRegion = { item, durationMs, from, to, rate ->
+                item.localConfiguration?.uri?.let { uri ->
+                    trackAnalyzer.loopRegion(item.mediaId, uri, durationMs / 1000.0, from, to, rate)
+                }
+            },
+            loudnessGain = ::loudnessGainFor,
+            onMixPositionJump = { wrapped -> activeSessionPlayer?.announceMixPosition(wrapped) },
         )
 
     /**
@@ -9847,7 +9874,7 @@ class PlaybackService : MediaLibraryService() {
 
         serviceLyricsJob?.cancel()
         serviceLyricsJob = scope.launch(Dispatchers.IO) {
-            val localUri = currentSong.localUri
+            val localUri = com.music.bitchord.mixed.lyricsUri(currentSong)
             val embedded = localUri?.let { EmbeddedLyrics.forUri(this@PlaybackService, it) }
             // The file's plain words don't end the lookup: a source may have
             // them synced, which is all a lock-screen line can follow.
@@ -9857,7 +9884,7 @@ class PlaybackService : MediaLibraryService() {
                     videoId = currentSong.videoId,
                     title = currentSong.title,
                     artist = currentSong.artist,
-                    durationMs = trackDurationMs,
+                    durationMs = com.music.bitchord.mixed.recordedDurationMs(currentSong, trackDurationMs),
                     album = currentSong.albumName,
                     sources = AppSettings.lyricsSources.value,
                     order = AppSettings.lyricsSourceOrder.value,
@@ -9865,8 +9892,9 @@ class PlaybackService : MediaLibraryService() {
                 )
                 lines = found?.lines?.takeIf(EmbeddedLyrics::isSynced) ?: embedded ?: found?.lines
             }
+            val rate = com.music.bitchord.mixed.MixedRenders.rateOf(currentSong.localUri)
             withContext(Dispatchers.Main) {
-                serviceLyrics = lines
+                serviceLyrics = lines?.atRate(rate)
                 serviceLyricsFor = currentSong.videoId
                 // Paused too: a track chosen while paused shows its own first line now, not on Play.
                 updateLyricSubtitle()
@@ -9894,7 +9922,7 @@ class PlaybackService : MediaLibraryService() {
         val exoPlayer = player ?: return
         val currentSong = exoPlayer.currentMediaItem?.toSong() ?: return
         val lines = serviceLyrics?.takeIf { serviceLyricsFor == currentSong.videoId }
-        val pos = exoPlayer.currentPosition
+        val pos = crossfade?.loopPositionMs() ?: exoPlayer.currentPosition
         // Not while a car is connected. Each line is a fresh now-playing update, every
         // couple of seconds, and Android Auto redraws Now Playing and its queue on each
         // one: a driver scrolling the queue was thrown back to the top. Lyrics streaming
@@ -10079,11 +10107,44 @@ class PlaybackService : MediaLibraryService() {
 
         override fun getPlaybackState() = if (cast.active) cast.playbackState else super.getPlaybackState()
 
+        // During a loop mix the song loops and follows the tempo ramp, so its
+        // playhead is the mix's own, not the player's: the seek bar, the
+        // lyrics and every controller read it here.
         override fun getCurrentPosition() =
-            if (cast.active) cast.positionMs else super.getCurrentPosition()
+            if (cast.active) cast.positionMs else crossfade.loopPositionMs() ?: super.getCurrentPosition()
 
         override fun getContentPosition() =
-            if (cast.active) cast.positionMs else super.getContentPosition()
+            if (cast.active) cast.positionMs else crossfade.loopPositionMs() ?: super.getContentPosition()
+
+        private var lastMixPositionMs = C.TIME_UNSET
+
+        /**
+         * Re-anchors every controller on the loop mix's playhead. A wrap is a
+         * deliberate jump back, announced as one (the lyrics follow it); a
+         * re-anchor through the ramp is reported moving forward, so nothing
+         * reads it as a seek.
+         */
+        fun announceMixPosition(wrapped: Boolean) {
+            val now = currentPosition
+            val before = if (wrapped && lastMixPositionMs != C.TIME_UNSET) lastMixPositionMs else (now - 1).coerceAtLeast(0L)
+            lastMixPositionMs = now
+            fun info(position: Long) = Player.PositionInfo(
+                null,
+                currentMediaItemIndex,
+                currentMediaItem,
+                null,
+                currentPeriodIndex,
+                position,
+                position,
+                C.INDEX_UNSET,
+                C.INDEX_UNSET,
+            )
+            val old = info(before)
+            val new = info(now)
+            listeners.forEach { it.onPositionDiscontinuity(old, new, Player.DISCONTINUITY_REASON_INTERNAL) }
+            val events = Player.Events(FlagSet.Builder().add(Player.EVENT_POSITION_DISCONTINUITY).build())
+            listeners.forEach { it.onEvents(this, events) }
+        }
 
         override fun getBufferedPosition() = if (cast.active) cast.positionMs else super.getBufferedPosition()
 

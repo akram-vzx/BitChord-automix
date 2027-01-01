@@ -2,6 +2,9 @@ package com.music.bitchord.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +34,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import com.music.bitchord.ui.icons.SfIcons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Link
@@ -118,8 +123,24 @@ fun PlaylistPickerSheet(
     offline: Boolean = false,
     headerTitle: String? = null,
     songs: List<Song> = emptyList(),
+    /** When set, the new-playlist form offers a Mixed playlist, and creating one calls this with its name instead of [onCreate]. */
+    onCreateMixed: ((String) -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(startCreating) }
+    // Mixed playlists are offered alongside the others wherever a song is filed.
+    // Picking one downloads the song(s) into it instead of calling [onAdd].
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val mixedStore by com.music.bitchord.mixed.MixedPlaylists.playlists.collectAsStateWithLifecycle()
+    val allPlaylists = remember(playlists, mixedStore) {
+        playlists + mixedStore.map {
+            UserPlaylist(
+                playlistId = it.browseId,
+                title = it.title,
+                subtitle = "${it.songs.size} tracks · Mixed",
+                thumbnailUrl = it.coverUrl,
+            )
+        }
+    }
     // By id rather than by value: the list is re-fetched under an open sheet,
     // and a refreshed row must stay ticked.
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -175,6 +196,7 @@ fun PlaylistPickerSheet(
                     onClose = { closeAfter {} },
                     onCreate = { name, privacy -> closeAfter { onCreate(name, privacy) } },
                     offline = offline,
+                    onCreateMixed = onCreateMixed?.let { create -> { name: String -> closeAfter { create(name) } } },
                 )
             } else {
                 SheetTopBar(
@@ -187,7 +209,24 @@ fun PlaylistPickerSheet(
                         pluralStringResource(R.plurals.add_to_playlists_count, selected.size, selected.size)
                     },
                     confirmEnabled = selected.isNotEmpty(),
-                    onConfirm = { closeAfter { onAdd(playlists.filter { it.playlistId in selected }) } },
+                    onConfirm = {
+                        closeAfter {
+                            val picked = allPlaylists.filter { it.playlistId in selected }
+                            val (mixedPicked, otherPicked) = picked.partition { com.music.bitchord.mixed.MixedPlaylists.isMixed(it.playlistId) }
+                            val toAdd = if (songs.isNotEmpty()) songs else listOfNotNull(song)
+                            if (mixedPicked.isNotEmpty() && toAdd.isNotEmpty()) {
+                                mixedPicked.forEach {
+                                    com.music.bitchord.mixed.MixedPlaylists.addSongs(com.music.bitchord.mixed.MixedPlaylists.idOf(it.playlistId), toAdd)
+                                }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Added to ${mixedPicked.size} mixed playlist${if (mixedPicked.size == 1) "" else "s"} — downloading the song${if (toAdd.size == 1) "" else "s"}",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            if (otherPicked.isNotEmpty()) onAdd(otherPicked)
+                        }
+                    },
                 )
                 if (songs.isNotEmpty()) {
                     Text(
@@ -216,7 +255,7 @@ fun PlaylistPickerSheet(
                     // Only while there is nothing to show: re-fetching under a
                     // list that is already up would replace it with a spinner
                     // for no gain.
-                    loading && playlists.isEmpty() -> Box(
+                    loading && allPlaylists.isEmpty() -> Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(120.dp),
@@ -228,7 +267,7 @@ fun PlaylistPickerSheet(
                         )
                     }
 
-                    playlists.isEmpty() -> Text(
+                    allPlaylists.isEmpty() -> Text(
                         text = stringResource(R.string.no_playlists_yet),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -237,7 +276,7 @@ fun PlaylistPickerSheet(
 
                     else -> {
                         PlaylistSearchField(query = query, onQueryChange = { query = it })
-                        val shown = remember(playlists, query) { filterPlaylists(playlists, query) { it.title } }
+                        val shown = remember(allPlaylists, query) { filterPlaylists(allPlaylists, query) { it.title } }
                         if (shown.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.no_playlists_match, query.trim()),
@@ -418,9 +457,11 @@ private fun NewPlaylistForm(
     onClose: () -> Unit,
     onCreate: (String, PlaylistPrivacy) -> Unit,
     offline: Boolean,
+    onCreateMixed: ((String) -> Unit)? = null,
 ) {
     var name by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
+    var mixed by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
@@ -431,7 +472,7 @@ private fun NewPlaylistForm(
     val submit: () -> Unit = {
         if (name.isNotBlank()) {
             focusManager.clearFocus()
-            onCreate(name, privacy)
+            if (mixed && onCreateMixed != null) onCreateMixed(name) else onCreate(name, privacy)
         }
     }
 
@@ -455,7 +496,7 @@ private fun NewPlaylistForm(
                     )
                     Text(
                         text = stringResource(
-                            if (offline) R.string.saved_on_this_device else R.string.saved_to_youtube_music_account,
+                            if (offline || mixed) R.string.saved_on_this_device else R.string.saved_to_youtube_music_account,
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -527,8 +568,32 @@ private fun NewPlaylistForm(
                     PrivacyPill(
                         icon = option.icon,
                         label = option.label,
-                        selected = option == privacy,
-                        onClick = { privacy = option },
+                        selected = option == privacy && !mixed,
+                        onClick = { privacy = option; mixed = false },
+                    )
+                }
+            }
+            // A mixed playlist is a playlist on the device whose songs are mixed into one another.
+            if (onCreateMixed != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 4.dp),
+                ) {
+                    PrivacyPill(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Mixed playlist",
+                        selected = mixed,
+                        gold = true,
+                        onClick = { mixed = !mixed },
+                    )
+                }
+                if (mixed) {
+                    Text(
+                        text = "This playlist is offline. Its songs are downloaded to this device, and the only way to move it to another device is through a backup.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -647,8 +712,12 @@ private fun PrivacyPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    /** Written in the gold of the mixed playlists' own label, on the same dark ground so it shines in any theme. */
+    gold: Boolean = false,
 ) {
-    val content = if (selected) {
+    val content = if (gold) {
+        Color(0xFFFFC93D)
+    } else if (selected) {
         MaterialTheme.colorScheme.onPrimary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -657,12 +726,15 @@ private fun PrivacyPill(
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(
-                if (selected) {
+                if (gold) {
+                    Color(0xFF1C1C1E)
+                } else if (selected) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant
                 },
             )
+            .then(if (gold && selected) Modifier.border(1.5.dp, MixedGold, RoundedCornerShape(percent = 50)) else Modifier)
             .clickable(onClick = onClick)
             .padding(start = 11.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -676,8 +748,12 @@ private fun PrivacyPill(
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = content,
+            style = if (gold) {
+                MaterialTheme.typography.titleMedium.copy(brush = MixedGold, fontWeight = FontWeight.ExtraBold)
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
+            color = if (gold) Color.Unspecified else content,
         )
     }
 }

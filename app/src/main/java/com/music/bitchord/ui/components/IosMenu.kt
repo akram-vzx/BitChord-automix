@@ -433,6 +433,7 @@ fun <T : Any> IosMenuPopover(
     onDismiss: () -> Unit,
     backdrop: Backdrop? = null,
     hazeState: HazeState? = null,
+    anchorIsPoint: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
     var last by remember { mutableStateOf<Pair<T, Rect?>?>(null) }
@@ -578,18 +579,28 @@ fun <T : Any> IosMenuPopover(
         )
         val shadowPlate = measurables[1].measure(Constraints.fixed(panel.width, panel.height))
         val anchorBounds = menuAnchor?.translate(-overlayOffset)
+        // [anchorIsPoint]: the anchor is where a finger is, not a button. The panel then starts at it, below it when
+        // there is room and above it when there is not, wherever on the screen it is, instead of settling at the
+        // bottom for anything in the lower half.
+        val atPoint = anchorIsPoint && anchorBounds != null
         val right = anchorBounds?.right?.roundToInt() ?: (width - margin)
-        val panelX = (right - panel.width)
-            .coerceIn(margin, (width - margin - panel.width).coerceAtLeast(margin))
+        val maxX = (width - margin - panel.width).coerceAtLeast(margin)
+        val panelX = if (atPoint) anchorBounds!!.left.roundToInt().coerceIn(margin, maxX) else (right - panel.width).coerceIn(margin, maxX)
         val lowest = (bottom - panel.height).coerceAtLeast(top)
-        val hangsDown = anchorBounds != null && anchorBounds.center.y < height / 2f
-        val panelY = if (hangsDown) anchorBounds.top.roundToInt().coerceIn(top, lowest) else lowest
+        val hangsDown = if (atPoint) anchorBounds!!.top + panel.height <= bottom else anchorBounds != null && anchorBounds.center.y < height / 2f
+        val panelY = when {
+            atPoint && hangsDown -> anchorBounds!!.top.roundToInt().coerceIn(top, lowest)
+            atPoint -> (anchorBounds!!.top.roundToInt() - panel.height).coerceIn(top, lowest)
+            hangsDown -> anchorBounds!!.top.roundToInt().coerceIn(top, lowest)
+            else -> lowest
+        }
+        val originX = if (atPoint) ((anchorBounds!!.left - panelX) / panel.width).coerceIn(0f, 1f) else 1f
 
         val growth: GraphicsLayerScope.() -> Unit = {
             val p = progress.value
             alpha = (p * 2.5f).coerceIn(0f, 1f)
             if (!reduceMotion) {
-                transformOrigin = TransformOrigin(1f, if (hangsDown) 0f else 1f)
+                transformOrigin = TransformOrigin(originX, if (hangsDown) 0f else 1f)
                 val scale = lerp(0.3f, 1f, p)
                 scaleX = scale
                 scaleY = scale

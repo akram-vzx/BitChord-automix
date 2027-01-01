@@ -1678,7 +1678,7 @@ private fun ActionRow(
  * rim of the circles beside it — Shuffle, on a page with no Add to sit opposite.
  */
 @Composable
-private fun ActionPill(
+internal fun ActionPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
@@ -1786,7 +1786,7 @@ private fun PlayCircle(
  * edge, Apple's look for these, rather than the dark glass.
  */
 @Composable
-private fun CircleIconButton(
+internal fun CircleIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -2027,7 +2027,7 @@ private fun AboutSection(
 }
 
 @Composable
-private fun SectionHeading(
+internal fun SectionHeading(
     title: String,
     palette: ArtworkPalette,
     onShowAll: (() -> Unit)? = null,
@@ -2127,7 +2127,7 @@ private fun CompactSongRow(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SuggestedSongRow(
+internal fun SuggestedSongRow(
     song: Song,
     palette: ArtworkPalette,
     onClick: () -> Unit,
