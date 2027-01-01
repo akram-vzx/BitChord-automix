@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">BitChord</string>
+    <string name="app_name">BitChord+</string>
     <string name="playback_channel_name">Spelar nu</string>
     <string name="download_channel_name">Nedladdningar</string>
     <string name="download_channel_description">Låtar som sparas i din Musik-mapp</string>

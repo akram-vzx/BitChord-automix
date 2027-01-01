@@ -3,29 +3,29 @@
 <br/>
 <br/>
 
-<img src="Logo.png" alt="BitChord app icon" width="200" />
+<img src="Logo.png" alt="BitChord+ app icon" width="200" />
 
-# BitChord
+# BitChord+
 
 ### Aesthetic YouTube Music Client
 
 <br/>
 
-[![Latest release](https://img.shields.io/github/v/release/TeamBitChord/BitChord?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord/releases)
-[![License](https://img.shields.io/github/license/TeamBitChord/BitChord?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord/blob/main/LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/TeamBitChord/BitChord/total?style=for-the-badge&labelColor=0d1117)](https://github.com/TeamBitChord/BitChord/releases)
-[![Listening now](https://api.bitchord.kushagrasingh.in/api/stats/live/badge.svg)](https://api.bitchord.kushagrasingh.in/api/stats/live)
+[![Latest release](https://img.shields.io/github/v/release/akram-vzx/Bitchord-plus?style=for-the-badge&labelColor=0d1117)](https://github.com/akram-vzx/Bitchord-plus/releases)
+[![License](https://img.shields.io/github/license/akram-vzx/Bitchord-plus?style=for-the-badge&labelColor=0d1117)](https://github.com/akram-vzx/Bitchord-plus/blob/main/LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/akram-vzx/Bitchord-plus/total?style=for-the-badge&labelColor=0d1117)](https://github.com/akram-vzx/Bitchord-plus/releases)
 
 <br/>
 
-[**Download**](#download) · [**Features**](#features) · [**Contributing**](#contributing) · [**Support**](#support) · [**Disclaimer**](#disclaimer)
+[**Download**](#download) · [**Plus features**](#plus-features) · [**Features**](#features) · [**Contributing**](#contributing) · [**Support**](#support) · [**Disclaimer**](#disclaimer)
 
 <br/>
 
-<a href="https://fmhy.net/mobile#youtube-music" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/available/fmhy/cozy.svg" alt="Featured on FMHY" height="55"/></a>
-<a href="https://trendshift.io/repositories/177639?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-177639" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/177639" alt="TeamBitChord%2FBitChord | Trendshift" width="250" height="55"/></a>
 
 </div>
+
+> [!NOTE]
+> **BitChord+ is a fork of [BitChord](https://github.com/TeamBitChord/BitChord).** The app is the work of the BitChord team and its contributors; this fork adds its own features on top. It is not an official BitChord release, so please report BitChord+ problems [here](https://github.com/akram-vzx/Bitchord-plus/issues), not upstream. It installs beside the original app.
 
 > [!IMPORTANT]
 > BitChord is not affiliated with, endorsed by, or connected to YouTube or Google in any way. Use it at your own discretion.
@@ -35,6 +35,10 @@
 <div align="center">
 
 <img src="Banner.png" alt="BitChord banner" width="100%" />
+
+<h1><a id="plus-features"></a>Plus features</h1>
+
+<!-- Write the BitChord+ features here. -->
 
 <h1><a id="features"></a>Features</h1>
 
@@ -90,9 +94,9 @@
 
 <h1><a id="download"></a>Download</h1>
 
-<a href="https://github.com/TeamBitChord/BitChord/releases" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="55"/></a>
+<a href="https://github.com/akram-vzx/Bitchord-plus/releases" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="55"/></a>
 
-Grab the latest signed APK from the [Releases](https://github.com/TeamBitChord/BitChord/releases) page. Sideloading requires enabling "Install unknown apps" for whichever app you download it with.
+Grab the latest signed APK from the [Releases](https://github.com/akram-vzx/Bitchord-plus/releases) page. Sideloading requires enabling "Install unknown apps" for whichever app you download it with.
 
 On Windows, macOS, Linux or the web? Get **[BitChord for PC](https://github.com/TeamBitChord/BitChord-PC)**.
 
@@ -122,6 +126,8 @@ We welcome contributions to BitChord! Please review our [Contributing Guide](CON
 <div align="center">
 
 <h1><a id="support"></a>Support</h1>
+
+The links below support the original BitChord authors.
 
 BitChord is free and always will be — if it's earned a spot in your rotation, you can chip in here:
 

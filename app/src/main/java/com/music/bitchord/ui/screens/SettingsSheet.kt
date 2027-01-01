@@ -1829,6 +1829,97 @@ fun SettingsScreen(
                     onClick = { if (lockScreenPlayer) AppSettings.setLockScreenQuickActions(!lockScreenQuickActions) },
                 )
             }
+            val lockGlassTitle = stringResource(R.string.lock_screen_liquid_glass)
+            row(lockGlassTitle, "liquid glass", "lock screen") {
+                val lockGlass by AppSettings.lockScreenLiquidGlass.collectAsStateWithLifecycle()
+                val usable = lockScreenPlayer && com.music.bitchord.ui.components.isGlassSupported()
+                SettingsRow(
+                    icon = SfIcons.Lock,
+                    title = lockGlassTitle,
+                    subtitle = stringResource(R.string.lock_screen_liquid_glass_subtitle),
+                    enabled = usable,
+                    trailing = {
+                        IosSwitch(
+                            checked = lockGlass,
+                            onCheckedChange = AppSettings::setLockScreenLiquidGlass,
+                            enabled = usable,
+                        )
+                    },
+                    onClick = { if (usable) AppSettings.setLockScreenLiquidGlass(!lockGlass) },
+                )
+            }
+            val volumeBarTitle = stringResource(R.string.lock_screen_volume_bar)
+            row(volumeBarTitle, "volume", "slider", "lock screen") {
+                val volumeBar by AppSettings.lockScreenVolumeBar.collectAsStateWithLifecycle()
+                SettingsRow(
+                    icon = SfIcons.VolumeUp,
+                    title = volumeBarTitle,
+                    subtitle = stringResource(R.string.lock_screen_volume_bar_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = volumeBar,
+                            onCheckedChange = AppSettings::setLockScreenVolumeBar,
+                            enabled = lockScreenPlayer,
+                        )
+                    },
+                    onClick = { if (lockScreenPlayer) AppSettings.setLockScreenVolumeBar(!volumeBar) },
+                )
+            }
+            val doubleTapTitle = stringResource(R.string.lock_screen_double_tap)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) row(doubleTapTitle, "double tap", "lock", "lock screen") {
+                val context = LocalContext.current
+                val doubleTap by AppSettings.lockScreenDoubleTapLock.collectAsStateWithLifecycle()
+                // Read again on every return: the access is granted in the system's settings.
+                var access by remember { mutableStateOf(com.music.bitchord.ui.lockscreen.ScreenOffService.isEnabled(context)) }
+                androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    access = com.music.bitchord.ui.lockscreen.ScreenOffService.isEnabled(context)
+                }
+                val openAccess = {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                    Unit
+                }
+                val toggle: (Boolean) -> Unit = { on ->
+                    AppSettings.setLockScreenDoubleTapLock(on)
+                    if (on && !access) openAccess()
+                }
+                SettingsRow(
+                    icon = SfIcons.Lock,
+                    title = doubleTapTitle,
+                    subtitle = stringResource(R.string.lock_screen_double_tap_subtitle),
+                    trailing = {
+                        IosSwitch(checked = doubleTap, onCheckedChange = toggle, enabled = lockScreenPlayer)
+                    },
+                    onClick = { if (lockScreenPlayer) toggle(!doubleTap) },
+                )
+                if (lockScreenPlayer && doubleTap && !access) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = openAccess)
+                            .padding(start = ROW_INSET, end = ROW_INSET, top = 4.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.lock_screen_player_permission),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Text(
+                                text = stringResource(R.string.lock_screen_double_tap_permission_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Chevron()
+                    }
+                }
+            }
             val lockScreenKeepAwakeTitle = stringResource(R.string.lock_screen_keep_awake)
             row(lockScreenKeepAwakeTitle, "awake", "screen on", "timeout", "lock screen") {
                 SettingsRow(

@@ -820,6 +820,19 @@
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.music.bitchord.playback.cast.CastOptionsProvider" />
+        <!-- Only for "Double-tap to lock"; off until the user turns it on. -->
+        <service
+            android:name=".ui.lockscreen.ScreenOffService"
+            android:exported="true"
+            android:label="@string/lock_screen_double_tap"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/lock_screen_accessibility" />
+        </service>
     </application>
 
 </manifest>

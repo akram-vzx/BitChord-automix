@@ -77,13 +77,8 @@ object AppUpdateChecker {
     @Volatile
     private var activeCall: Call? = null
 
-    /**
-     * Where releases are published, from v1.12 on. Builds before v1.11.1 still
-     * ask the repo's old address, kushagrasinghx/BitChord, and reach these
-     * releases only through GitHub's redirect for a transferred repo, which
-     * lasts as long as no new repo takes that old name.
-     */
-    private const val RELEASE_REPO = "TeamBitChord/BitChord"
+    /** Where BitChord+ publishes its releases. */
+    private const val RELEASE_REPO = "akram-vzx/Bitchord-plus"
 
     private fun releasesUrl(repo: String) = "https://api.github.com/repos/$repo/releases"
     private fun latestReleaseUrl(repo: String) = "${releasesUrl(repo)}/latest"
@@ -528,7 +523,8 @@ object AppUpdateChecker {
     private fun parseVersion(raw: String): ParsedVersion {
         val dash = raw.indexOf('-')
         val base = if (dash >= 0) raw.substring(0, dash) else raw
-        return ParsedVersion(base.split(".").map { it.toIntOrNull() ?: 0 }, dash >= 0)
+        // "1.12fork2" reads as 1.12.2, so each fork release outranks the one before.
+        return ParsedVersion(base.replace("fork", ".").split(".").map { it.toIntOrNull() ?: 0 }, dash >= 0)
     }
 
     /**

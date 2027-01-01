@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">بیت‌کورد</string>
+    <string name="app_name">بیت‌کورد+</string>
     <string name="playback_channel_name">در حال پخش</string>
     <string name="download_channel_name">دانلودها</string>
     <string name="download_channel_description">آهنگ‌هایی که در پوشهٔ موسیقی شما ذخیره می‌شوند</string>
