@@ -242,7 +242,7 @@ private fun MixedProgressCard(
  * follows when the finger lifts. A shorter touch is left alone, and so is what it does to the element. A hold
  * that did fire swallows its own lift, so the tap underneath does not go off as well.
  */
-internal fun Modifier.easterEggHold(
+internal fun Modifier.onLongHold(
     holdMs: Long = 3_000L,
     onRelease: () -> Unit = {},
     onHold: () -> Unit,

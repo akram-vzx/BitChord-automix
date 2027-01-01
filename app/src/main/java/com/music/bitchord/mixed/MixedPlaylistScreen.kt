@@ -609,7 +609,7 @@ fun MixedPlaylistScreen(
         MixedAlert(
             hazeState = hazeState,
             title = "Sort by transitions",
-            titleModifier = Modifier.easterEggHold { Toast.makeText(context, EASTER_EGG_TEXT, Toast.LENGTH_LONG).show() },
+            titleModifier = Modifier.onLongHold { Toast.makeText(context, SORT_TITLE_NOTE, Toast.LENGTH_LONG).show() },
             description = "The songs are put in the order that gives each one the closest tempo and key to the one before it." +
                 "\n\nSongs joined by a custom transition stay together, in their order, and move as one. Only songs with no mix or an Auto mix change place." +
                 "\n\nYou won't lose any of your custom mixes." +
@@ -861,4 +861,4 @@ private fun JoinPill(palette: ArtworkPalette, state: MixState, composite: String
 }
 
 /** Shown by holding the title of the sort alert. */
-private const val EASTER_EGG_TEXT = "By Ak-ram AH-ED !! Bingo"
+private const val SORT_TITLE_NOTE = "By Ak-ram AH-ED !! Bingo"

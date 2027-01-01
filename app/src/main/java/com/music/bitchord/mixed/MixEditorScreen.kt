@@ -205,7 +205,7 @@ fun MixEditorScreen(
             blinkAnim.animateTo(0f, tween(1000))
         }
     }
-    var easterEggNames by remember { mutableStateOf(false) }
+    var showAltLabels by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     // An edit since the last time the blend was played: Play then goes back to the start of the blend and arms it again.
     var editedSincePlay by remember { mutableStateOf(false) }
@@ -701,7 +701,7 @@ fun MixEditorScreen(
                             comp.label,
                             selected = current.composite == comp.id,
                             modifier = if (comp.id == "rise") {
-                                Modifier.easterEggHold(onRelease = { easterEggNames = false }) { easterEggNames = true }
+                                Modifier.onLongHold(onRelease = { showAltLabels = false }) { showAltLabels = true }
                             } else Modifier,
                         ) {
                             change(PresetCatalog.applyComposite(comp.id, current))
@@ -712,7 +712,7 @@ fun MixEditorScreen(
 
                 if (current.composite == PresetCatalog.CUSTOM) {
                     MixTool.values().forEach { tool ->
-                        ToolRow(tool, toolName(tool, easterEggNames), PresetCatalog.labelOf(tool, current)) { sheetTool = tool }
+                        ToolRow(tool, toolName(tool, showAltLabels), PresetCatalog.labelOf(tool, current)) { sheetTool = tool }
                         if (tool == MixTool.LOOPING && current.usesLoops && loopNote != null) {
                             Text(
                                 "The loop can't play here: $loopNote. This blend plays without it.",
@@ -1544,13 +1544,13 @@ private enum class NudgeStep(val label: String, val color: Color) {
 private val OUT_ORANGE = Color(0xFFFF9F0A)
 private val STROKE = Color.White.copy(alpha = 0.10f)
 
-private const val EASTER_EGG_FIRST_NAME = "Akram"
-private const val EASTER_EGG_SECOND_NAME = "AHED"
+private const val ALT_VOLUME_LABEL = "Akram"
+private const val ALT_EQ_LABEL = "AHED"
 
-private fun toolName(tool: MixTool, easterEggOn: Boolean): String = when {
-    !easterEggOn -> tool.label
-    tool == MixTool.VOLUME -> EASTER_EGG_FIRST_NAME
-    tool == MixTool.EQ -> EASTER_EGG_SECOND_NAME
+private fun toolName(tool: MixTool, alternate: Boolean): String = when {
+    !alternate -> tool.label
+    tool == MixTool.VOLUME -> ALT_VOLUME_LABEL
+    tool == MixTool.EQ -> ALT_EQ_LABEL
     else -> tool.label
 }
 
